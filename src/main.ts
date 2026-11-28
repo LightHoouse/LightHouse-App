@@ -317,7 +317,7 @@ app.whenReady().then(async()=>{
   if(session?.role!=='student'||panel.isFocused()){buddy.hide();buddyPosition=undefined;return;}
   const p=screen.getCursorScreenPoint();
   if(chat.isVisible()){
-   if(!chatSize.expanded&&(p.x!==chatAnchor.x||p.y!==chatAnchor.y)){chatAnchor=p;sizeChat(chatSize.expanded,chatSize.width,chatSize.height);}
+   if(!guidePoint&&(p.x!==chatAnchor.x||p.y!==chatAnchor.y)){chatAnchor=p;sizeChat(chatSize.expanded,chatSize.width,chatSize.height);}
    if(!guidePoint){buddy.hide();buddyPosition=undefined;return;}
   }
   const a=screen.getDisplayNearestPoint(guidePoint||p).workArea;
