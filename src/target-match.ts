@@ -299,4 +299,82 @@ export function normalizeStepFlow(rawSteps: any[], activeProcess = ''): any[] {
   return planned;
 }
 
+const FRIENDLY_APPS: Record<string, string> = {
+  mspaint: 'Paint',
+  code: 'VS Code',
+  chrome: 'Google Chrome',
+  msedge: 'Microsoft Edge',
+  brave: 'Brave',
+  firefox: 'Firefox',
+  opera: 'Opera',
+  vivaldi: 'Vivaldi',
+  notepad: 'Notepad',
+  figma: 'Figma',
+  winword: 'Microsoft Word',
+  excel: 'Microsoft Excel',
+  powerpnt: 'Microsoft PowerPoint',
+  windowsterminal: 'Terminal',
+  cmd: 'Command Prompt',
+  powershell: 'PowerShell',
+};
+
+export function friendlyAppName(processName: string): string {
+  const clean = (processName || '').replace(/\.exe$/i, '').trim();
+  const key = clean.toLowerCase();
+  if (FRIENDLY_APPS[key]) return FRIENDLY_APPS[key];
+  return clean ? clean.charAt(0).toUpperCase() + clean.slice(1) : 'aplikasi';
+}
+
+export function cleanBrowserTitle(title: string): string {
+  return (title || '')
+    .replace(/\s*[-–—|]\s*(Google Chrome|Microsoft Edge|Brave|Mozilla Firefox|Opera|Vivaldi|Arc|Chromium)(\s*[-–—|].*)?$/i, '')
+    .trim();
+}
+
+export function buildLaunchGuidance(stepWindow: { process?: string; title?: string; url?: string | null }): string {
+  const appName = friendlyAppName(stepWindow?.process || '');
+  const url = typeof stepWindow?.url === 'string' ? stepWindow.url.trim() : '';
+  const pageTitle = cleanBrowserTitle(stepWindow?.title || '');
+  if (url) {
+    return `${appName} belum terbuka. Buka browser lalu kunjungi ${url} — panduan akan otomatis lanjut begitu halaman terbuka.`;
+  }
+  if (/^(chrome|msedge|brave|firefox|opera|vivaldi|arc)$/i.test((stepWindow?.process || '').replace(/\.exe$/i, '')) && pageTitle) {
+    return `${appName} belum terbuka. Buka browser lalu masuk ke "${pageTitle}" — panduan akan otomatis lanjut begitu terbuka.`;
+  }
+  return `${appName} belum terbuka. Tekan tombol Windows, ketik ${appName}, lalu tekan Enter — panduan akan otomatis lanjut begitu ${appName} terbuka.`;
+}
+
+function titleTokens(text: string): Set<string> {
+  return new Set(
+    (text || '')
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter(w => w.length >= 3 && !['the', 'and', 'for', 'with', 'new', 'tab', 'page', 'home', 'untitled'].includes(w)),
+  );
+}
+
+export function browserPageMismatch(
+  stepWindow: { title?: string; url?: string | null },
+  studentWindow: { title?: string },
+): { mismatch: boolean; expectedLabel: string } {
+  const expectedTitle = cleanBrowserTitle(stepWindow?.title || '');
+  const expectedUrl = typeof stepWindow?.url === 'string' ? stepWindow.url.trim() : '';
+  const expectedLabel = expectedUrl || expectedTitle;
+  if (!expectedLabel) return { mismatch: false, expectedLabel: '' };
+
+  const currentTitle = cleanBrowserTitle(studentWindow?.title || '');
+  const blankPage = /^(new tab|tab baru|start page|about:blank|untitled|home|speed dial)?$/i.test(currentTitle);
+  if (blankPage) return { mismatch: true, expectedLabel };
+
+  const expTokens = titleTokens(expectedTitle || expectedUrl);
+  const curTokens = titleTokens(currentTitle);
+  if (!expTokens.size || !curTokens.size) return { mismatch: false, expectedLabel };
+
+  for (const tok of expTokens) {
+    if (curTokens.has(tok)) return { mismatch: false, expectedLabel };
+  }
+  return { mismatch: true, expectedLabel };
+}
+
+
 

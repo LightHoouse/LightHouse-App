@@ -31,12 +31,12 @@ function message(text, kind) {
 function targetHint(result) {
   return result.event === 'dragDrop' ? 'Tekan, tahan, lalu tarik mengikuti kursor biru' : result.event === 'keypress' ? 'Tekan ' + result.shortcut : result.event === 'scroll' ? (result.shortcut ? result.shortcut + ' + scroll mengikuti kursor biru' : 'Scroll mengikuti arah kursor biru') : 'Klik target yang ditunjuk kursor biru';
 }
-async function advanceStep() {
+async function advanceStep(resume = false) {
   clearAutoNext();
   if (busy) return;
   busy = true; $('send').disabled = true;
   try {
-    const guided = await api.guide({next: true});
+    const guided = await api.guide(resume ? {resume: true} : {next: true});
     if (guided && guided.done) {
       setGuiding(false);
       message('Selesai! Semua langkah dari asisten sudah diikuti.', 'assistant');
@@ -124,6 +124,6 @@ api.onChatOpen(state=>{setGuiding(false);document.body.classList.toggle('compact
 window.addEventListener('focus',()=>{if(!document.body.classList.contains('guiding'))$('question').focus();});
 document.fonts.ready.then(fit);
 
-api.onTarget(event=>{const label=[...document.querySelectorAll('.target-found')].at(-1);if(label)label.textContent=event.status==='clicked'?'Target sudah diklik':event.status==='gesture'?'Gerakan sudah teramati':'Target berubah. Tanya lagi untuk menunjuk ulang.';scrollBottom();if(event.status==='clicked'||event.status==='gesture'){clearAutoNext();autoNextTimer=setTimeout(()=>{void advanceStep();},180);}else{setGuiding(false);void fit();}});
+api.onTarget(event=>{const label=[...document.querySelectorAll('.target-found')].at(-1);if(event.status==='app-ready'){if(label)label.textContent='Aplikasi / halaman sudah terbuka, melanjutkan...';scrollBottom();clearAutoNext();autoNextTimer=setTimeout(()=>{void advanceStep(true);},250);return;}if(label)label.textContent=event.status==='clicked'?'Target sudah diklik':event.status==='gesture'?'Gerakan sudah teramati':'Target berubah. Tanya lagi untuk menunjuk ulang.';scrollBottom();if(event.status==='clicked'||event.status==='gesture'){clearAutoNext();autoNextTimer=setTimeout(()=>{void advanceStep(false);},180);}else{setGuiding(false);void fit();}});
 
 api.onPlacement(position=>{document.body.classList.toggle('above',position.above);document.body.classList.toggle('left',position.left);});

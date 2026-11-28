@@ -6,6 +6,9 @@ import {
   buildStepInstruction,
   isMeaninglessCoarseClick,
   normalizeStepFlow,
+  friendlyAppName,
+  buildLaunchGuidance,
+  browserPageMismatch,
 } from './dist/target-match.js';
 
 test('inferActivatedTarget detects Rectangle activated from coarse Paint Window click', () => {
@@ -132,5 +135,21 @@ test('normalizeStepFlow reproduces exact 4 Paint shapes (Rectangle, Rounded rect
     'dragDrop:Right triangle',
   ]);
 });
+
+test('friendlyAppName, buildLaunchGuidance, and browserPageMismatch handle unopened apps and wrong tabs', () => {
+  assert.equal(friendlyAppName('mspaint'), 'Paint');
+  assert.equal(friendlyAppName('Code.exe'), 'VS Code');
+  assert.match(buildLaunchGuidance({ process: 'mspaint', title: 'Untitled - Paint' }), /Paint belum terbuka.*Windows/);
+  assert.match(buildLaunchGuidance({ process: 'chrome', title: 'Login - Google Chrome', url: 'http://localhost:3000/login' }), /localhost:3000\/login/);
+  assert.equal(
+    browserPageMismatch({ title: 'Login App - Google Chrome', url: 'http://localhost:3000/login' }, { title: 'New Tab - Brave' }).mismatch,
+    true,
+  );
+  assert.equal(
+    browserPageMismatch({ title: 'Login App - Google Chrome' }, { title: 'Login App - Microsoft Edge' }).mismatch,
+    false,
+  );
+});
+
 
 

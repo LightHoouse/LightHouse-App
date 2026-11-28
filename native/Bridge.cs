@@ -94,6 +94,32 @@ class Bridge {
   static string LastTarget="";
   static string Title(IntPtr h){var b=new StringBuilder(512);GetWindowText(h,b,b.Capacity);return b.ToString();}
   static string ProcessName(IntPtr h){uint p;GetWindowThreadProcessId(h,out p);return Process.GetProcessById((int)p).ProcessName;}
+  static string BrowserUrl(IntPtr h,string proc){
+    string p=(proc??"").ToLowerInvariant();
+    if(p!="chrome"&&p!="msedge"&&p!="brave"&&p!="firefox"&&p!="opera"&&p!="vivaldi"&&p!="arc")return null;
+    try{
+      var root=AutomationElement.FromHandle(h);
+      var edits=root.FindAll(TreeScope.Descendants,new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Edit));
+      foreach(AutomationElement e in edits){
+        try{
+          var c=e.Current;
+          string n=(c.Name??"").ToLowerInvariant(),id=(c.AutomationId??"").ToLowerInvariant();
+          if(id=="addresseditbox"||id=="urlbar-input"||n.Contains("address")||n.Contains("alamat")||n.Contains("search or enter")){
+            object val;
+            if(e.TryGetCurrentPattern(ValuePattern.Pattern,out val)){
+              string raw=(((ValuePattern)val).Current.Value??"").Trim();
+              if(raw.Length==0)continue;
+              int q=raw.IndexOfAny(new char[]{'?','#'});
+              if(q>=0)raw=raw.Substring(0,q);
+              if(raw.Length>500)raw=raw.Substring(0,500);
+              return raw;
+            }
+          }
+        }catch{}
+      }
+    }catch{}
+    return null;
+  }
   static void Write(object value){Console.WriteLine(Json.Serialize(value));Console.Out.Flush();}
   static bool Allowed(IntPtr h){try{string p=ProcessName(h);return h!=IntPtr.Zero && IsWindowVisible(h) && p!="Lighthouse" && p!="electron" && p!="LighthouseBridge";}catch{return false;}}
   static bool ChatVisible(){bool visible=false;EnumWindows((h,p)=>{try{if(IsWindowVisible(h)&&Title(h)=="Lighthouse Chat"){visible=true;return false;}}catch{}return true;},IntPtr.Zero);return visible;}
@@ -130,7 +156,10 @@ class Bridge {
       LastClick=now;LastTarget=signature;
     }
     string title=Title(Window);if(title.Length>300)title=title.Substring(0,300);
-    var row=new Dictionary<string,object>{{"eventId",Guid.NewGuid().ToString()},{"event",kind},{"target",t},{"window",new {process=ProcessName(Window),title=title}},{"timestamp",now}};
+    string proc=ProcessName(Window);
+    string url=BrowserUrl(Window,proc);
+    object winObj=url!=null?(object)new {process=proc,title=title,url=url}:new {process=proc,title=title};
+    var row=new Dictionary<string,object>{{"eventId",Guid.NewGuid().ToString()},{"event",kind},{"target",t},{"window",winObj},{"timestamp",now}};
     Dictionary<string,object> pre;Prior.TryGetValue(Window.ToInt64(),out pre);
     row["capture"]=new Dictionary<string,object>{{"surface","uia"},{"preState",pre},{"postState",null},{"details",Details(e)},{"env",new {os=Environment.OSVersion.ToString(),dpi=(int?)null,resolution=new int[]{Screen.PrimaryScreen.Bounds.Width,Screen.PrimaryScreen.Bounds.Height},monitorCount=Screen.AllScreens.Length,locale=System.Globalization.CultureInfo.CurrentCulture.Name}}};
     Enrich.Add(Tuple.Create(now+400,Window,row));
