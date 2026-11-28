@@ -1,6 +1,6 @@
 ﻿import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {placeChat} from './dist/chat-placement.js';
+import {placeChat,dockChatAway} from './dist/chat-placement.js';
 const size={width:350,height:240};
 test('flips above at bottom and left at right; respects work area and negative monitors',()=>{
  for(const area of [{x:0,y:0,width:1920,height:1040},{x:-1920,y:-300,width:1920,height:1080},{x:0,y:0,width:240,height:180}]){
@@ -12,4 +12,13 @@ test('flips above at bottom and left at right; respects work area and negative m
   }
  }
  assert.equal(placeChat({x:500,y:100},{x:0,y:0,width:1920,height:1040},size).above,false);
+});
+test('dockChatAway moves chat card to farthest non-overlapping corner during drag/click guidance',()=>{
+ const area={x:0,y:0,width:1920,height:1040};
+ const topLeftDrag={x:300,y:300,width:220,height:180};
+ const docked=dockChatAway(area,size,topLeftDrag).bounds;
+ assert.ok(docked.x>1400&&docked.y>700);
+ const bottomRightDrag={x:1500,y:760,width:220,height:180};
+ const dockedLeft=dockChatAway(area,size,bottomRightDrag).bounds;
+ assert.ok(dockedLeft.x<100);
 });
