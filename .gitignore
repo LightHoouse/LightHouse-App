@@ -8,3 +8,5 @@ playwright-report/
 test-results/
 native/bin/
 release-*/
+
+tmp/
