@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld('lighthouse',{
  record:call('lab:record'),pause:call('lab:pause'),resume:call('lab:resume'),stop:call('lab:stop'),setDisplay:call('lab:set-display'),guide:call('lab:guide'),expandChat:call('lab:chat-size'),openChat:call('lab:open-chat'),hideChat:call('lab:hide-chat'),showPanel:call('lab:show-panel'),hidePanel:call('lab:hide-panel'),quit:call('lab:quit'),
  onPlacement:(fn:(s:unknown)=>void)=>ipcRenderer.on('chat:placement',(_e,s)=>fn(s)),
  onTarget:(fn:(s:unknown)=>void)=>ipcRenderer.on('chat:target',(_e,s)=>fn(s)),
+ onScroll:(fn:(s:unknown)=>void)=>ipcRenderer.on('chat:scroll',(_e,s)=>fn(s)),
  onDelta:(fn:(s:unknown)=>void)=>ipcRenderer.on('chat:delta',(_e,s)=>fn(s)),
  onState:(fn:(s:unknown)=>void)=>ipcRenderer.on('lab:state',(_e,s)=>fn(s)),onChatOpen:(fn:(s:unknown)=>void)=>ipcRenderer.on('chat:open',(_e,s)=>fn(s)),
 });

@@ -49,7 +49,7 @@ class Bridge {
   static InputQueue<IntPtr> TypedPending=new InputQueue<IntPtr>();
   static HookProc Callback=OnMouse;
   static HookProc KeyCallback=OnKey;
-  static bool ShortcutDown;
+  static bool ShortcutDown,ScrollUpDown,ScrollDownDown;
   static InputQueue<Tuple<int,MouseData,IntPtr>> Pending=new InputQueue<Tuple<int,MouseData,IntPtr>>();
   static Tuple<int,MouseData,IntPtr> Pressed;
   static bool MouseHeld;
@@ -94,6 +94,8 @@ class Bridge {
   static string ProcessName(IntPtr h){uint p;GetWindowThreadProcessId(h,out p);return Process.GetProcessById((int)p).ProcessName;}
   static void Write(object value){Console.WriteLine(Json.Serialize(value));Console.Out.Flush();}
   static bool Allowed(IntPtr h){try{string p=ProcessName(h);return h!=IntPtr.Zero && IsWindowVisible(h) && p!="Lighthouse" && p!="electron" && p!="LighthouseBridge";}catch{return false;}}
+  static bool ChatVisible(){bool visible=false;EnumWindows((h,p)=>{try{if(IsWindowVisible(h)&&Title(h)=="Lighthouse Chat"){visible=true;return false;}}catch{}return true;},IntPtr.Zero);return visible;}
+  static bool ChatFocused(){try{return Title(GetForegroundWindow())=="Lighthouse Chat";}catch{return false;}}
   static bool InWindow(AutomationElement e) {
     for(int i=0;e!=null && i<40;i++,e=TreeWalker.RawViewWalker.GetParent(e))
       if(e.Current.NativeWindowHandle==Window.ToInt32())return true;
@@ -140,13 +142,27 @@ class Bridge {
     return CallNextHookEx(Hook,code,message,data);
   }
   static IntPtr OnKey(int code,IntPtr message,IntPtr data) {
-    if(code>=0 && Marshal.ReadInt32(data)==0x4C) {
-      int m=message.ToInt32();
-      if((m==0x100 || m==0x104) && (GetAsyncKeyState(0x12)&0x8000)!=0) {
-        if(!ShortcutDown){ShortcutDown=true;AllowSetForegroundWindow(-1);var h=GetForegroundWindow();Write(new {kind="hotkey",context=Allowed(h)?new {handle=h.ToInt64().ToString(),title=Title(h),process=ProcessName(h)}:null});}
-        return new IntPtr(1);
+    if(code>=0) {
+      int key=Marshal.ReadInt32(data),m=message.ToInt32();
+      bool down=m==0x100||m==0x104,up=m==0x101||m==0x105,alt=(GetAsyncKeyState(0x12)&0x8000)!=0;
+      if(key==0x26||key==0x28) {
+        bool chat=ChatVisible()&&!ChatFocused();
+        if(key==0x26) {
+          if(down&&alt&&chat&&!ScrollUpDown){ScrollUpDown=true;Write(new {kind="chat-scroll",direction="up"});}
+          if(up){bool was=ScrollUpDown;ScrollUpDown=false;if((alt&&chat)||was)return new IntPtr(1);}
+        } else {
+          if(down&&alt&&chat&&!ScrollDownDown){ScrollDownDown=true;Write(new {kind="chat-scroll",direction="down"});}
+          if(up){bool was=ScrollDownDown;ScrollDownDown=false;if((alt&&chat)||was)return new IntPtr(1);}
+        }
+        if(down&&alt&&chat)return new IntPtr(1);
       }
-      if((m==0x101 || m==0x105) && ShortcutDown){ShortcutDown=false;return new IntPtr(1);}
+      if(key==0x4C) {
+        if(down&&alt) {
+          if(!ShortcutDown){ShortcutDown=true;AllowSetForegroundWindow(-1);var h=GetForegroundWindow();Write(new {kind="hotkey",context=Allowed(h)?new {handle=h.ToInt64().ToString(),title=Title(h),process=ProcessName(h)}:null});}
+          return new IntPtr(1);
+        }
+        if(up&&ShortcutDown){ShortcutDown=false;return new IntPtr(1);}
+      }
     }
     return CallNextHookEx(Hook,code,message,data);
   }

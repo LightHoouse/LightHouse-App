@@ -111,6 +111,10 @@ async function management(){
  catch(error){if(existsSync(file))return {...JSON.parse(decryptLocal(readFileSync(file))),offline:true};throw error;}
 }
 function keyLabel(key:string){return (process.platform==='darwin'?key.replaceAll('Alt','Option'):key).replaceAll('+',' + ');}
+function scrollChat(direction:'up'|'down'){
+ if(!chat||chat.isDestroyed()||!chat.isVisible())return;
+ chat.webContents.send('chat:scroll',{direction});
+}
 function setupShortcuts(){
  shortcutRows=[];const register=(key:string,label:string,fn:()=>void)=>{const available=globalShortcut.register(key,fn);shortcutRows.push({key:keyLabel(key),label,available});};
  register('Alt+G','Buka group / kelola kelas',showPanel);
@@ -121,7 +125,13 @@ function setupShortcuts(){
   register('Alt+Shift+S','Stop dan simpan rekaman',()=>{void stop().then(showManagement).catch(e=>{recordError=e.message;update();});});
   register('Alt+Shift+O','Buka folder rekaman',()=>{void shell.openPath(recordingsDirectory());});
  }
- if(session?.role==='student'){shortcutRows.push({key:keyLabel('Alt+L'),label:'Buka / tutup pertanyaan',available:hotkey},{key:keyLabel('Alt+↑ / ↓'),label:'Gulir riwayat sesi chat',available:true});}
+ if(session?.role==='student'){
+  shortcutRows.push({key:keyLabel('Alt+L'),label:'Buka / tutup pertanyaan',available:hotkey});
+  if(process.platform!=='win32'){
+   register('Alt+Up','Gulir riwayat sesi chat ke atas',()=>scrollChat('up'));
+   register('Alt+Down','Gulir riwayat sesi chat ke bawah',()=>scrollChat('down'));
+  }else shortcutRows.push({key:'Alt + Up / Down',label:'Gulir riwayat sesi chat',available:hotkey});
+ }
  shortcutRows.push({key:'Enter',label:'Kirim pertanyaan (di chat)'},{key:'Esc',label:'Tutup chat / batalkan penunjuk'});
 }
 function forceFocusChat(){if(!chat||chat.isDestroyed()||!chat.isVisible())return;chat.moveTop();chat.focus();chat.webContents.focus();if(!chat.isFocused()){try{const buf=chat.getNativeWindowHandle();const hwnd=buf.length>=8?buf.readBigInt64LE(0).toString():String(buf.readInt32LE(0));void execute(nativePath(),['focus-window',hwnd],{windowsHide:true,timeout:1500}).then(()=>{if(chat&&!chat.isDestroyed()&&chat.isVisible()){chat.focus();chat.webContents.focus();}}).catch(()=>{});}catch{}}}
@@ -143,7 +153,7 @@ function syncRole(){
  if(session?.role==='student'){
   if(process.platform!=='win32'&&globalShortcut.register('Alt+L',()=>{if(Date.now()-hotkeyAt<400)return;hotkeyAt=Date.now();void openChat().catch(error=>{chatError=error.message;update();});})){hotkey=true;}else{
   const child=spawn(nativePath(),['hotkey'],{windowsHide:true,stdio:['ignore','pipe','pipe']});shortcutHelper=child;
-  createInterface({input:child.stdout!}).on('line',line=>{try{const row=JSON.parse(line.replace(/^\uFEFF/,''));if(row.kind==='ready'){hotkey=true;const row=shortcutRows.find(r=>r.key===keyLabel('Alt+L'));if(row)row.available=true;update();}if(row.kind==='hotkey'){hotkeyAt=Date.now();void openChat(row.context||undefined).catch(error=>{chatError=error.message;update();});}}catch{}});
+   createInterface({input:child.stdout!}).on('line',line=>{try{const row=JSON.parse(line.replace(/^\uFEFF/,''));if(row.kind==='ready'){hotkey=true;const row=shortcutRows.find(r=>r.key===keyLabel('Alt+L'));if(row)row.available=true;const scroll=shortcutRows.find(r=>r.key==='Alt + Up / Down');if(scroll)scroll.available=true;update();}if(row.kind==='hotkey'){hotkeyAt=Date.now();void openChat(row.context||undefined).catch(error=>{chatError=error.message;update();});}if(row.kind==='chat-scroll'&&(!chat||!chat.isFocused()))scrollChat(row.direction==='up'?'up':'down');}catch{}});
   child.on('error',()=>{hotkey=false;update();});child.on('exit',()=>{if(shortcutHelper===child){hotkey=false;update();}});
   }
  }

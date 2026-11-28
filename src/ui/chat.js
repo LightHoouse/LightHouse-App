@@ -92,6 +92,14 @@ document.addEventListener('keydown',event=>{
     }
   }
 });
+api.onScroll(event=>{
+  const direction=event?.direction==='up'?'up':'down';
+  const box=$('messages');
+  if(!box||!box.children.length)return;
+  document.body.classList.remove('compact');
+  box.scrollBy({top:direction==='up'?-140:140,behavior:'smooth'});
+  void fit();
+});
 api.onChatOpen(state=>{document.body.classList.toggle('compact',$('messages').children.length===0);$('context').textContent=state.context;void fit();$('question').focus();setTimeout(()=>$('question').focus(),60);});
 window.addEventListener('focus',()=>{$('question').focus();});
 document.fonts.ready.then(fit);
