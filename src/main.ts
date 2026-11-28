@@ -4,7 +4,7 @@ import {portableSchema,mergeEvent} from './portable.js';
 import {app,dialog,shell,BrowserWindow,ipcMain,screen,safeStorage,globalShortcut,Tray,Menu,nativeImage,clipboard} from 'electron';
 import {localCrypto} from './local-crypto.js';
 import {verifyOutcome} from './outcome.js';
-import {inferActivatedTarget,matchStudentElement,buildStepInstruction,isMeaninglessCoarseClick,normalizeStepFlow,buildLaunchGuidance,browserPageMismatch} from './target-match.js';
+import {inferActivatedTarget,matchStudentElement,buildStepInstruction,isMeaninglessCoarseClick,normalizeStepFlow,buildLaunchGuidance,browserPageMismatch,friendlyAppName} from './target-match.js';
 import {RecorderStore} from './recorder-store.js';
 import {placeChat,dockChatAway} from './chat-placement.js';
 import {fileURLToPath} from 'node:url';
@@ -77,6 +77,17 @@ async function checkForUpdate(){const current=app.getVersion();try{const respons
 async function installUpdate(){if(recordingId)throw new Error('Selesaikan rekaman sebelum upgrade.');if(!updateInfo.downloadUrl)await checkForUpdate();if(!updateInfo.available||!updateInfo.downloadUrl){await shell.openExternal(updateInfo.url||'https://github.com/LightHoouse/LightHouse-App/releases/latest');return {openedBrowser:true};}const res=await fetch(updateInfo.downloadUrl,{headers:{'user-agent':'Lighthouse-App'},signal:AbortSignal.timeout(120000)});if(!res.ok)throw new Error('Gagal mengunduh installer update.');const file=path.join(tmpdir(),`Lighthouse-Setup-${updateInfo.latest}.exe`);writeFileSync(file,Buffer.from(await res.arrayBuffer()));spawn(file,[],{detached:true,stdio:'ignore'}).unref();setTimeout(()=>{void quit();},300);return {launched:true,version:updateInfo.latest};}
 function update(){for(const w of [panel,toolbar,chat])if(w&&!w.isDestroyed())w.webContents.send('lab:state',state());}
 function setChatPassThrough(pass:boolean){if(!chat||chat.isDestroyed())return;try{chat.setIgnoreMouseEvents(pass,{forward:true});}catch{chat.setIgnoreMouseEvents(pass);}}
+function pointHelperAtBounds(b:{x:number;y:number;width:number;height:number}){
+ if(![b.x,b.y,b.width,b.height].every(Number.isFinite)||b.width<=0||b.height<=0)return false;
+ const r=screen.screenToDipRect(null,{x:Math.round(b.x),y:Math.round(b.y),width:Math.round(b.width),height:Math.round(b.height)});
+ guidePoint={x:r.x+r.width/2-11,y:r.y+r.height/2-7};
+ guideAvoidRect={x:r.x,y:r.y,width:Math.max(44,r.width),height:Math.max(44,r.height)};
+ inGuideSession=true;
+ if(chat&&!chat.isDestroyed()&&chat.isVisible())sizeChat(chatSize.expanded,chatSize.width,chatSize.height);
+ buddy.setAlwaysOnTop(true,'screen-saver');
+ setChatPassThrough(true);
+ return true;
+}
 function clearAppWaiter(){if(appWaitTimer){clearInterval(appWaitTimer);appWaitTimer=undefined;}}
 function startAppWaiter(command:any,mode:'app'|'page'){
  clearAppWaiter();pendingResumeCommand=command;
@@ -311,7 +322,16 @@ async function guide(input:any){
  let effectiveBboxNorm:number[]|null=command.step.capture?.details?.bboxNorm||null;
  const inferred=command.step._forcedTarget||(target?inferActivatedTarget(command.step):null);
  let resolution:any=target?await native(['resolve',target.handle,Buffer.from(JSON.stringify(inferred||command.step.target)).toString('base64')]):{resolved:false,reason:matches.length>1?'Ada beberapa jendela aplikasi. Buka jendela yang kamu pakai, lalu tekan Alt+L lagi.':buildLaunchGuidance(command.step.window)};
- if(!target&&matches.length===0){startAppWaiter(command,'app');}
+ if(!target&&matches.length===0){
+  startAppWaiter(command,'app');
+  try{
+   const tb=await native(['taskbar-search']);
+   if(tb?.resolved&&tb.bounds&&pointHelperAtBounds(tb.bounds)){
+    const appName=friendlyAppName(command.step.window?.process||'');
+    resolution.reason=`${appName} belum terbuka. Klik tombol ${tb.label||'Search'} yang ditunjuk kursor biru, ketik ${appName}, lalu tekan Enter — panduan otomatis lanjut begitu terbuka.`;
+   }
+  }catch{}
+ }
  let targetSnapshot=snapshot;
  const ensureTargetSnapshot=async()=>{if(target&&(!Array.isArray(targetSnapshot?.elements)||!targetSnapshot.elements.length||target.handle!==context?.handle)){targetSnapshot=await native(['snapshot',target.handle]).catch(()=>({visibleNames:[],elements:[]}));}return targetSnapshot;};
  if(target&&inferred){
@@ -339,7 +359,12 @@ async function guide(input:any){
  const pageCheck=target&&!resolution.resolved&&isBrowser(command.step.window.process)?browserPageMismatch(command.step.window,target):{mismatch:false,expectedLabel:''};
  if(pageCheck.mismatch){
   startAppWaiter(command,'page');
-  resolution={resolved:false,reason:`Kamu belum di halaman yang sama. Buka ${pageCheck.expectedLabel} di address bar browser (tekan Ctrl + L) — panduan otomatis lanjut begitu halamannya terbuka.`};
+  let pointed=false;
+  try{
+   const ab=await native(['address-bar',target!.handle]);
+   if(ab?.resolved&&ab.bounds)pointed=pointHelperAtBounds(ab.bounds);
+  }catch{}
+  resolution={resolved:false,reason:pointed?`Kamu belum di halaman yang sama. Klik address bar yang ditunjuk kursor biru, lalu buka ${pageCheck.expectedLabel} — panduan otomatis lanjut begitu halamannya terbuka.`:`Kamu belum di halaman yang sama. Buka ${pageCheck.expectedLabel} di address bar browser (tekan Ctrl + L) — panduan otomatis lanjut begitu halamannya terbuka.`};
  }
  const bbox=effectiveBboxNorm;
  const useBbox=!pageCheck.mismatch&&Array.isArray(bbox)&&bbox.length===4&&bbox.every((v:unknown)=>typeof v==='number'&&Number.isFinite(v))&&resolution.windowBounds&&resolution.windowBounds.width>0&&resolution.windowBounds.height>0&&((!resolution.resolved)||(resolution.strategy==='document-viewport'&&command.step.event!=='dragDrop'&&command.step.event!=='scroll'&&(bbox[2]<0.85||bbox[3]<0.85)));

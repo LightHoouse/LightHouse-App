@@ -27,6 +27,7 @@ class Bridge {
   [DllImport("user32.dll")] static extern int GetWindowText(IntPtr h,StringBuilder s,int n);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint p);
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr FindWindow(string cls,string title);
   [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
   [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h,int nCmdShow);
@@ -453,6 +454,46 @@ class Bridge {
       }
       if(args[0]=="hotkey") {Hook=SetWindowsHookEx(13,KeyCallback,GetModuleHandle(null),0);if(Hook==IntPtr.Zero)throw new Exception("Hotkey unavailable");Write(new {kind="ready"});Application.Run();UnhookWindowsHookEx(Hook);UnhookWindowsHookEx(KeyboardHook);return;}
       if(args[0]=="foreground") {var h=GetForegroundWindow();Write(Allowed(h)?new {handle=h.ToInt64().ToString(),title=Title(h),process=ProcessName(h)}:null);return;}
+      if(args[0]=="taskbar-search") {
+        var tray=FindWindow("Shell_TrayWnd",null);
+        if(tray!=IntPtr.Zero){
+          try{
+            var root=AutomationElement.FromHandle(tray);
+            var all=root.FindAll(TreeScope.Descendants,Condition.TrueCondition);
+            AutomationElement searchEl=null,startEl=null;
+            foreach(AutomationElement e in all){
+              try{
+                var c=e.Current;if(c.IsOffscreen)continue;
+                var b=c.BoundingRectangle;if(b.Width<=0||b.Height<=0)continue;
+                string n=(c.Name??"").ToLowerInvariant(),id=(c.AutomationId??"").ToLowerInvariant();
+                if(searchEl==null&&(id=="searchbutton"||id=="searchbox"||n=="search"||n=="cari"||n.Contains("type here to search")||n.Contains("ketik di sini untuk mencari")))searchEl=e;
+                if(startEl==null&&(id=="startbutton"||n=="start"||n=="mulai"))startEl=e;
+              }catch{}
+            }
+            var chosen=searchEl??startEl;
+            if(chosen!=null){var r=chosen.Current.BoundingRectangle;Write(new {resolved=true,label=searchEl!=null?"Search":"Start",bounds=new {x=r.X,y=r.Y,width=r.Width,height=r.Height}});return;}
+          }catch{}
+        }
+        Write(new {resolved=false});return;
+      }
+      if(args[0]=="address-bar" && args.Length>1) {
+        var hwnd=new IntPtr(long.Parse(args[1]));
+        try{
+          var root=AutomationElement.FromHandle(hwnd);
+          var edits=root.FindAll(TreeScope.Descendants,new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Edit));
+          foreach(AutomationElement e in edits){
+            try{
+              var c=e.Current;if(c.IsOffscreen)continue;
+              var b=c.BoundingRectangle;if(b.Width<=0||b.Height<=0)continue;
+              string n=(c.Name??"").ToLowerInvariant(),id=(c.AutomationId??"").ToLowerInvariant();
+              if(id=="addresseditbox"||id=="urlbar-input"||n.Contains("address")||n.Contains("alamat")||n.Contains("search or enter")){
+                Write(new {resolved=true,bounds=new {x=b.X,y=b.Y,width=b.Width,height=b.Height}});return;
+              }
+            }catch{}
+          }
+        }catch{}
+        Write(new {resolved=false});return;
+      }
       if(args[0]=="focus-window" && args.Length>1) {
         var targetHwnd=new IntPtr(long.Parse(args[1]));
         var fg=GetForegroundWindow();
