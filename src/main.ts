@@ -4,7 +4,7 @@ import {portableSchema,mergeEvent} from './portable.js';
 import {app,dialog,shell,BrowserWindow,ipcMain,screen,safeStorage,globalShortcut,Tray,Menu,nativeImage,clipboard} from 'electron';
 import {localCrypto} from './local-crypto.js';
 import {verifyOutcome} from './outcome.js';
-import {inferActivatedTarget,matchStudentElement,buildStepInstruction,isMeaninglessCoarseClick} from './target-match.js';
+import {inferActivatedTarget,matchStudentElement,buildStepInstruction,isMeaninglessCoarseClick,normalizeStepFlow} from './target-match.js';
 import {RecorderStore} from './recorder-store.js';
 import {placeChat} from './chat-placement.js';
 import {fileURLToPath} from 'node:url';
@@ -38,6 +38,7 @@ let chatAnchor={x:0,y:0};
 let guidePoint:{x:number;y:number}|undefined,guideWatcher:ChildProcess|undefined,buddyPosition:{x:number;y:number}|undefined;
 let chatSize={expanded:false,width:116,height:180};
 let chatPlacement='',guideVersion=0,lastStepId='',guideAbort:AbortController|undefined;
+let cachedPlan:{recordingId:string;steps:any[];index:number}|undefined,preloadPromise:Promise<void>|undefined;
 let conversation:{role:'user'|'assistant';content:string}[]=[];
 let pendingFile:string|undefined,importPreview:any=null;
 let cursorAppearance={color:'#3380ff',shape:'arrow'};
@@ -210,11 +211,21 @@ function watchTarget(target:WindowInfo,locator:unknown,action:string,command:any
 const browserPattern=/^(?:chrome|msedge|brave|firefox|opera|vivaldi|arc|safari|chromium|waterfox|zen|com\.google\.chrome|com\.brave\.browser|com\.microsoft\.edgemac|org\.mozilla\.firefox|com\.apple\.safari|company\.thebrowser\.browser|com\.operasoftware\.opera|com\.vivaldi\.vivaldi)(?:\.exe)?$/i;
 function isBrowser(processName:string){return browserPattern.test((processName||'').trim());}
 function sameApp(recorded:string,candidate:string){const a=(recorded||'').toLowerCase(),b=(candidate||'').toLowerCase();return a===b||(isBrowser(a)&&isBrowser(b));}
+function preloadRecordingPlan(recordingId:string,activeProcess:string,currentStep:any){
+ if(!recordingId||(cachedPlan&&cachedPlan.recordingId===recordingId)||preloadPromise)return;
+ preloadPromise=(async()=>{
+  try{
+   const data=await api(`/v1/recordings/${recordingId}/steps`);
+   const planned=normalizeStepFlow(Array.isArray(data?.steps)?data.steps:[],activeProcess);
+   if(!planned.length)return;
+   let idx=planned.findIndex(s=>s.stepId===currentStep?.stepId&&s.event===currentStep?.event);
+   if(idx<0)idx=planned.findIndex(s=>s.seq>=Number(currentStep?.seq||0));
+   cachedPlan={recordingId,steps:planned,index:idx>=0?idx:0};
+  }catch{}finally{preloadPromise=undefined;}
+ })();
+}
 async function guide(input:any){
  if(session?.role!=='student')throw new Error('Bergabung sebagai mahasiswa untuk bertanya.');
- let context=studentContext;
- if(context){const windows:WindowInfo[]=await native(['windows']);if(!windows.some(w=>w.handle===context!.handle))context=undefined;}
- const snapshot=context?await native(['snapshot',context.handle]):{visibleNames:[]};
  const question=typeof input?.question==='string'?input.question.trim().slice(0,1000):'';
  if(!question&&!input?.next)throw new Error('Tulis pertanyaanmu dulu.');
  // The chat UI schedules an automatic "next" after a gesture. A manual
@@ -222,32 +233,56 @@ async function guide(input:any){
  // request replace the native watcher that is already waiting for input.
  if(input?.next&&guideWatcher)throw new Error('Langkah sebelumnya belum selesai.');
  hideGuide();const requestVersion=++guideVersion;guideAbort?.abort();const requestAbort=new AbortController();guideAbort=requestAbort;
+ if(input?.next&&preloadPromise){try{await preloadPromise;}catch{}}
+ if(requestVersion!==guideVersion||requestAbort.signal.aborted){throw new Error('Pertanyaan dibatalkan.');}
+ let context=studentContext;
+ let snapshot:any={visibleNames:[],elements:[]};
  let command:any;
- const visibleElements=Array.isArray((snapshot as any).elements)?(snapshot as any).elements.slice(0,100).map((element:any)=>({automationId:typeof element?.automationId==='string'?element.automationId.slice(0,300):'',role:typeof element?.role==='string'?element.role.slice(0,80):'',name:typeof element?.name==='string'?element.name.slice(0,300):'',enabled:element?.enabled===true,selected:typeof element?.selected==='boolean'?element.selected:null,checkedValue:typeof element?.checkedValue==='boolean'?element.checkedValue:null,expanded:typeof element?.expanded==='boolean'?element.expanded:null,boundsNorm:Array.isArray(element?.boundsNorm)&&element.boundsNorm.length===4?element.boundsNorm:null})) : [];
- let afterSeq=input?.next?lastSeq:0;
- for(let skip=0;skip<6;skip++){
-  try{command=await guideStream({...(input?.next&&lastRecording?{recordingId:lastRecording}:{}),question:skip===0?question:'',history:conversation.slice(-8),...(lastStepId?{currentStepId:lastStepId}:{}),afterSeq,visibleNames:snapshot.visibleNames||[],visibleElements,activeProcess:context?.process||''},skip===0&&typeof input?.requestId==='string'?input.requestId.slice(0,80):'',requestAbort.signal);}
-  catch(error){if(requestAbort.signal.aborted||requestVersion!==guideVersion)throw new Error('Pertanyaan dibatalkan.');throw error;}
-  if(requestVersion!==guideVersion||requestAbort.signal.aborted){throw new Error('Pertanyaan dibatalkan.');}
-  if(!input?.next||command.done||!command.step||!isMeaninglessCoarseClick(command.step,inferActivatedTarget(command.step)))break;
-  afterSeq=command.step.seq;lastSeq=command.step.seq;lastRecording=command.step.recordingId;lastStepId=command.step.stepId;
+ const usePreloaded=Boolean(input?.next&&cachedPlan&&cachedPlan.recordingId===lastRecording);
+ if(usePreloaded){
+  const nextIdx=cachedPlan!.index+1;
+  if(nextIdx>=cachedPlan!.steps.length){cachedPlan!.index=nextIdx;return {done:true,message:'Kamu sudah sampai di akhir rekaman.'};}
+  const nextStep=cachedPlan!.steps[nextIdx];
+  cachedPlan!.index=nextIdx;
+  command={cmdId:randomUUID(),source:'recording',explanation:'',mode:'guide',step:nextStep,say:'',total:cachedPlan!.steps.length};
+ }else{
+  cachedPlan=undefined;
+  if(context){const windows:WindowInfo[]=await native(['windows']);if(!windows.some(w=>w.handle===context!.handle))context=undefined;}
+  snapshot=context?await native(['snapshot',context.handle]):{visibleNames:[],elements:[]};
+  const visibleElements=Array.isArray(snapshot.elements)?snapshot.elements.slice(0,100).map((element:any)=>({automationId:typeof element?.automationId==='string'?element.automationId.slice(0,300):'',role:typeof element?.role==='string'?element.role.slice(0,80):'',name:typeof element?.name==='string'?element.name.slice(0,300):'',enabled:element?.enabled===true,selected:typeof element?.selected==='boolean'?element.selected:null,checkedValue:typeof element?.checkedValue==='boolean'?element.checkedValue:null,expanded:typeof element?.expanded==='boolean'?element.expanded:null,boundsNorm:Array.isArray(element?.boundsNorm)&&element.boundsNorm.length===4?element.boundsNorm:null})) : [];
+  let afterSeq=input?.next?lastSeq:0;
+  for(let skip=0;skip<6;skip++){
+   try{command=await guideStream({...(input?.next&&lastRecording?{recordingId:lastRecording}:{}),question:skip===0?question:'',history:conversation.slice(-8),...(lastStepId?{currentStepId:lastStepId}:{}),afterSeq,visibleNames:snapshot.visibleNames||[],visibleElements,activeProcess:context?.process||''},skip===0&&typeof input?.requestId==='string'?input.requestId.slice(0,80):'',requestAbort.signal);}
+   catch(error){if(requestAbort.signal.aborted||requestVersion!==guideVersion)throw new Error('Pertanyaan dibatalkan.');throw error;}
+   if(requestVersion!==guideVersion||requestAbort.signal.aborted){throw new Error('Pertanyaan dibatalkan.');}
+   if(!input?.next||command.done||!command.step||!isMeaninglessCoarseClick(command.step,inferActivatedTarget(command.step)))break;
+   afterSeq=command.step.seq;lastSeq=command.step.seq;lastRecording=command.step.recordingId;lastStepId=command.step.stepId;
+  }
  }
  if(guideAbort===requestAbort)guideAbort=undefined;
  if(question&&command.explanation){conversation.push({role:'user',content:question},{role:'assistant',content:command.explanation});conversation=conversation.slice(-8);}
  hideGuide();if(command.answerMode==='explain'||command.answerMode==='clarify')return {message:command.explanation,source:command.source,resolved:false,answerMode:command.answerMode};if(command.done)return {done:true,message:'Kamu sudah sampai di akhir rekaman.'};
- const windows:WindowInfo[]=await native(['windows']);const matches=windows.filter(w=>sameApp(command.step.window.process,w.process));
- const titleHint=(command.step.window.title||'').split(/[-|—]/)[0].trim().toLowerCase();const titleMatch=titleHint?matches.filter(w=>w.title.toLowerCase().includes(titleHint)):[];const target=context&&sameApp(command.step.window.process,context.process)?context:titleMatch.length===1?titleMatch[0]:matches.length===1?matches[0]:undefined;
+ if(!usePreloaded&&command.step?.recordingId){preloadRecordingPlan(command.step.recordingId,context?.process||command.step.window?.process||'',command.step);}
+ let target:WindowInfo|undefined=context&&sameApp(command.step.window.process,context.process)?context:undefined;
+ let matches:WindowInfo[]=[];
+ if(!target){
+  const windows:WindowInfo[]=await native(['windows']);matches=windows.filter(w=>sameApp(command.step.window.process,w.process));
+  const titleHint=(command.step.window.title||'').split(/[-|—]/)[0].trim().toLowerCase();const titleMatch=titleHint?matches.filter(w=>w.title.toLowerCase().includes(titleHint)):[];
+  target=titleMatch.length===1?titleMatch[0]:matches.length===1?matches[0]:undefined;
+ }
  let effectiveTarget=command.step.target;
  let effectivePointNorm:number[]|null=Array.isArray(command.step.pointNorm)&&command.step.pointNorm.length===2?command.step.pointNorm:null;
  let effectiveBboxNorm:number[]|null=command.step.capture?.details?.bboxNorm||null;
- const targetSnapshot=target?(target.handle===context?.handle?snapshot:await native(['snapshot',target.handle]).catch(()=>({visibleNames:[],elements:[]}))):{visibleNames:[],elements:[]};
- const inferred=target?inferActivatedTarget(command.step):null;
+ const inferred=command.step._forcedTarget||(target?inferActivatedTarget(command.step):null);
  let resolution:any=target?await native(['resolve',target.handle,Buffer.from(JSON.stringify(inferred||command.step.target)).toString('base64')]):{resolved:false,reason:matches.length>1?'Ada beberapa jendela aplikasi. Buka jendela yang kamu pakai, lalu tekan Alt+L lagi.':`Buka ${command.step.window.process} dulu, lalu tekan Alt+L lagi.`};
+ let targetSnapshot=snapshot;
+ const ensureTargetSnapshot=async()=>{if(target&&(!Array.isArray(targetSnapshot?.elements)||!targetSnapshot.elements.length||target.handle!==context?.handle)){targetSnapshot=await native(['snapshot',target.handle]).catch(()=>({visibleNames:[],elements:[]}));}return targetSnapshot;};
  if(target&&inferred){
   if(resolution.resolved){
    effectiveTarget=inferred;effectivePointNorm=null;effectiveBboxNorm=null;
   }else{
-   const fromSnap=matchStudentElement(inferred,(targetSnapshot as any).elements,resolution.windowBounds);
+   const snap=await ensureTargetSnapshot();
+   const fromSnap=matchStudentElement(inferred,snap.elements,resolution.windowBounds);
    if(fromSnap){
     effectiveTarget=inferred;effectivePointNorm=null;effectiveBboxNorm=fromSnap.bboxNorm;
     resolution={resolved:true,strategy:fromSnap.strategy,bounds:fromSnap.bounds,windowBounds:resolution.windowBounds};
@@ -257,7 +292,8 @@ async function guide(input:any){
   }
  }
  if(target&&!resolution.resolved){
-  const fromSnap=matchStudentElement(command.step.target,(targetSnapshot as any).elements,resolution.windowBounds);
+  const snap=await ensureTargetSnapshot();
+  const fromSnap=matchStudentElement(command.step.target,snap.elements,resolution.windowBounds);
   if(fromSnap){
    effectiveBboxNorm=fromSnap.bboxNorm;
    resolution={resolved:true,strategy:fromSnap.strategy,bounds:fromSnap.bounds,windowBounds:resolution.windowBounds};
@@ -277,7 +313,7 @@ async function guide(input:any){
    await watcher;
    lastSeq=command.step.seq;lastRecording=command.step.recordingId;lastStepId=command.step.stepId;
  }
- await api('/v1/ack',{cmdId:command.cmdId,stepId:command.step.stepId,resolved:Boolean(resolution.resolved),strategy:resolution.strategy||null});
+ void api('/v1/ack',{cmdId:command.cmdId,stepId:command.step.stepId,resolved:Boolean(resolution.resolved),strategy:resolution.strategy||null}).catch(()=>{});
  const clearSay=buildStepInstruction(command.step,inferred,command.say);
  return {message:command.explanation||clearSay,instruction:clearSay,resolved:Boolean(resolution.resolved),reason:resolution.reason||'',event:command.step.event,shortcut:[...(command.step.modifiers||[]),command.step.key||''].filter(Boolean).join(' + '),source:command.source,seq:command.step.seq,total:command.total};
 }
@@ -304,9 +340,9 @@ app.whenReady().then(async()=>{
  handle('lab:management',()=>[panel],management);handle('lab:recordings',()=>[panel],()=>listRecordings());handle('lab:delete-recording',()=>[panel],fileName=>{if(typeof fileName!=='string'||path.basename(fileName)!==fileName||!fileName.toLowerCase().endsWith('.lighthouse'))throw new Error('Nama file rekaman tidak valid.');const file=path.join(recordingsDirectory(),fileName);if(!existsSync(file))throw new Error('Rekaman tidak ditemukan.');unlinkSync(file);return listRecordings();});handle('lab:preview-recording',()=>[panel],fileName=>{if(typeof fileName!=='string'||path.basename(fileName)!==fileName)throw new Error('Nama file rekaman tidak valid.');return previewRecording(path.join(recordingsDirectory(),fileName));});handle('lab:import',()=>[panel],()=>importRecording());handle('lab:open-recordings',manage,()=>shell.openPath(recordingsDirectory()));handle('lab:shortcuts',all,()=>shortcutRows);
  handle('lab:state',all,state);handle('lab:check-update',all,checkForUpdate);handle('lab:install-update',()=>[panel],installUpdate);handle('lab:open-update',()=>[panel],async()=>{if(recordingId)throw new Error('Selesaikan rekaman sebelum upgrade.');await shell.openExternal('https://github.com/LightHoouse/LightHouse-App/releases/latest');});handle('lab:group',all,()=>api('/v1/group'));
  handle('lab:create',()=>[panel],async input=>{if(session)throw new Error('Keluar dari group sebelumnya dulu.');session=await api('/v1/groups',{...input,device:deviceInfo()});save();syncRole();return state();});
- handle('lab:join',()=>[panel],async input=>{if(session)throw new Error('Keluar dari group sebelumnya dulu.');session=await api('/v1/join',{...input,device:deviceInfo()});save();lastSeq=0;lastRecording='';syncRole();return state();});
- handle('lab:leave',manage,async()=>{if(recordingId)await stop();try{await api('/v1/leave',{});}catch{}session=undefined;conversation=[];lastStepId='';save();syncRole();return state();});
- handle('lab:close',manage,async()=>{if(recordingId)await stop();await api('/v1/group/close',{});session=undefined;conversation=[];lastStepId='';save();syncRole();return state();});
+ handle('lab:join',()=>[panel],async input=>{if(session)throw new Error('Keluar dari group sebelumnya dulu.');session=await api('/v1/join',{...input,device:deviceInfo()});save();lastSeq=0;lastRecording='';cachedPlan=undefined;preloadPromise=undefined;syncRole();return state();});
+ handle('lab:leave',manage,async()=>{if(recordingId)await stop();try{await api('/v1/leave',{});}catch{}session=undefined;conversation=[];lastStepId='';cachedPlan=undefined;preloadPromise=undefined;save();syncRole();return state();});
+ handle('lab:close',manage,async()=>{if(recordingId)await stop();await api('/v1/group/close',{});session=undefined;conversation=[];lastStepId='';cachedPlan=undefined;preloadPromise=undefined;save();syncRole();return state();});
  handle('lab:settings',manage,input=>api('/v1/group/settings',input));
  handle('lab:copy',manage,()=>{if(session)clipboard.writeText(session.group.code);});
  handle('lab:record',()=>[toolbar],record);handle('lab:pause',()=>[toolbar],async()=>{await pause();return state();});handle('lab:set-display',manage,id=>{if(typeof id==='string'&&(id==='all'||id==='primary'||availableDisplays().some(d=>d.id===id))){selectedDisplayId=id;update();}return state();});

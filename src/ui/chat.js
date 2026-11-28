@@ -4,16 +4,25 @@ const measure = document.createElement('canvas').getContext('2d');
 let busy = false, activeRequest, autoNextTimer;
 function clearAutoNext(){if(autoNextTimer){clearTimeout(autoNextTimer);autoNextTimer=undefined;}}
 const plain = text => String(text || '').replace(/\*\*([^*]+)\*\*/g, '$1');
+function scrollBottom() {
+  const box = $('messages');
+  if (!box) return;
+  box.scrollTop = box.scrollHeight;
+}
 function fit() {
   measure.font = getComputedStyle($('question')).font;
   const width = Math.ceil(Math.min(260, Math.max(36, measure.measureText($('question').value || $('question').placeholder).width + 22)));
   document.documentElement.style.setProperty('--pill-width', width + 'px');
   const contentHeight = [...$('messages').children].reduce((sum, el) => sum + el.getBoundingClientRect().height + 12, 0);
-  return api.expandChat({expanded: !document.body.classList.contains('compact'), width, height: contentHeight + 105});
+  return Promise.resolve(api.expandChat({expanded: !document.body.classList.contains('compact'), width, height: contentHeight + 105})).then(() => {
+    scrollBottom();
+    requestAnimationFrame(scrollBottom);
+    setTimeout(scrollBottom, 60);
+  });
 }
 function message(text, kind) {
   const row = document.createElement('div'); row.className = `message ${kind}`;
-  row.textContent = plain(text); $('messages').append(row); row.scrollIntoView({block:'end'}); return row;
+  row.textContent = plain(text); $('messages').append(row); scrollBottom(); return row;
 }
 function targetHint(result) {
   return result.event === 'dragDrop' ? 'Tekan, tahan, lalu tarik mengikuti kursor biru' : result.event === 'keypress' ? 'Tekan ' + result.shortcut : result.event === 'scroll' ? (result.shortcut ? result.shortcut + ' + scroll mengikuti kursor biru' : 'Scroll mengikuti arah kursor biru') : 'Klik target yang ditunjuk kursor biru';
@@ -104,6 +113,6 @@ api.onChatOpen(state=>{document.body.classList.toggle('compact',$('messages').ch
 window.addEventListener('focus',()=>{$('question').focus();});
 document.fonts.ready.then(fit);
 
-api.onTarget(event=>{const label=[...document.querySelectorAll('.target-found')].at(-1);if(label)label.textContent=event.status==='clicked'?'Target sudah diklik':event.status==='gesture'?'Gerakan sudah teramati':'Target berubah. Tanya lagi untuk menunjuk ulang.';if(event.status==='clicked'||event.status==='gesture'){clearAutoNext();autoNextTimer=setTimeout(()=>{void advanceStep();},900);}});
+api.onTarget(event=>{const label=[...document.querySelectorAll('.target-found')].at(-1);if(label)label.textContent=event.status==='clicked'?'Target sudah diklik':event.status==='gesture'?'Gerakan sudah teramati':'Target berubah. Tanya lagi untuk menunjuk ulang.';scrollBottom();if(event.status==='clicked'||event.status==='gesture'){clearAutoNext();autoNextTimer=setTimeout(()=>{void advanceStep();},180);}});
 
 api.onPlacement(position=>{document.body.classList.toggle('above',position.above);document.body.classList.toggle('left',position.left);});

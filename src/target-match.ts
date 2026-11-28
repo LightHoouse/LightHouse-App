@@ -196,3 +196,107 @@ export function buildStepInstruction(step: any, inferred: TargetSpec | null, fal
   return fallbackSay;
 }
 
+function isUndoStep(step: any): boolean {
+  if (String(step?.event || '') !== 'keypress') return false;
+  const key = String(step?.key || '').toUpperCase();
+  const mods = Array.isArray(step?.modifiers) ? step.modifiers.map((m: unknown) => String(m).toLowerCase()) : [];
+  return key === 'Z' && (mods.includes('control') || mods.includes('ctrl') || mods.includes('meta'));
+}
+
+function isLauncherProcess(processName: string): boolean {
+  return /^(searchhost|searchapp|startmenuexperiencehost|shellexperiencehost|explorer)$/i.test(processName || '');
+}
+
+/**
+ * Plan the entire recorded session ONCE into a clean, accurate step flow:
+ * 1. Filter to the active app (skipping Windows Search launcher steps when already inside the app).
+ * 2. Prune undone dragDrop actions (a dragDrop followed by Ctrl+Z before the next dragDrop).
+ * 3. Before every dragDrop on a coarse canvas, ensure the exact tool active in preState
+ *    (e.g. Rectangle, Rounded rectangle, Triangle, Right triangle) is selected right before it,
+ *    replacing stray/mistaken clicks (like an accidental Polygon click) and deduplicating repeats.
+ */
+export function normalizeStepFlow(rawSteps: any[], activeProcess = ''): any[] {
+  if (!Array.isArray(rawSteps) || !rawSteps.length) return [];
+  const proc = (activeProcess || '').toLowerCase();
+  const inApp = proc && !isLauncherProcess(proc)
+    ? rawSteps.filter(s => String(s?.window?.process || '').toLowerCase() === proc)
+    : [];
+  const source = inApp.length ? inApp : rawSteps;
+
+  // Step 1: prune undone drags (dragDrop + subsequent Ctrl+Z before next dragDrop)
+  const kept: any[] = [];
+  for (const step of source) {
+    if (isUndoStep(step)) {
+      let lastDragIdx = -1;
+      for (let i = kept.length - 1; i >= 0; i--) {
+        if (kept[i]?.event === 'dragDrop') { lastDragIdx = i; break; }
+      }
+      if (lastDragIdx >= 0) {
+        // Also drop the immediately preceding tool-select click if it only set up the undone drag
+        let cutFrom = lastDragIdx;
+        if (cutFrom > 0 && kept[cutFrom - 1]?.event !== 'dragDrop' && isCoarseTarget(kept[cutFrom - 1])) {
+          cutFrom -= 1;
+        }
+        kept.splice(cutFrom);
+        continue;
+      }
+    }
+    kept.push(step);
+  }
+
+  // Step 2: align tool selection before every coarse dragDrop & drop stray/duplicate coarse clicks
+  const planned: any[] = [];
+  let lastSelectedTool = '';
+  for (let i = 0; i < kept.length; i++) {
+    const step = kept[i];
+    const inferred = inferActivatedTarget(step);
+    if (isMeaninglessCoarseClick(step, inferred)) continue;
+
+    if (step.event === 'dragDrop' && isCoarseTarget(step)) {
+      const requiredTool = detectActiveTool(step);
+      if (requiredTool) {
+        // If previous planned step was a coarse tool-select click for a DIFFERENT tool
+        // (e.g. assistant accidentally clicked Polygon before drawing Rounded rectangle),
+        // replace it with the tool that was actually used for this dragDrop.
+        const prev = planned[planned.length - 1];
+        if (prev && prev._forcedTool && prev._forcedTool.toLowerCase() !== requiredTool.toLowerCase()) {
+          planned.pop();
+          lastSelectedTool = '';
+        }
+        if (lastSelectedTool.toLowerCase() !== requiredTool.toLowerCase()) {
+          planned.push({
+            ...step,
+            event: 'click',
+            motion: null,
+            pointNorm: null,
+            _forcedTarget: { automationId: '', name: requiredTool, controlType: 'Button' },
+            _forcedTool: requiredTool,
+          });
+          lastSelectedTool = requiredTool;
+        }
+      }
+      planned.push(step);
+      continue;
+    }
+
+    if (inferred?.name) {
+      // Skip duplicate consecutive selection of the exact same tool
+      if (lastSelectedTool.toLowerCase() === inferred.name.toLowerCase()) continue;
+      // If the very next dragDrop uses a DIFFERENT tool, don't emit this mistaken tool click
+      let nextDragTool = '';
+      for (let j = i + 1; j < kept.length; j++) {
+        if (kept[j]?.event === 'dragDrop') { nextDragTool = detectActiveTool(kept[j]); break; }
+        if (inferActivatedTarget(kept[j])?.name) break;
+      }
+      if (nextDragTool && nextDragTool.toLowerCase() !== inferred.name.toLowerCase()) continue;
+      planned.push({ ...step, _forcedTarget: inferred, _forcedTool: inferred.name });
+      lastSelectedTool = inferred.name;
+      continue;
+    }
+
+    planned.push(step);
+  }
+  return planned;
+}
+
+

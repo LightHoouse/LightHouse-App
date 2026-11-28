@@ -5,6 +5,7 @@ import {
   matchStudentElement,
   buildStepInstruction,
   isMeaninglessCoarseClick,
+  normalizeStepFlow,
 } from './dist/target-match.js';
 
 test('inferActivatedTarget detects Rectangle activated from coarse Paint Window click', () => {
@@ -97,4 +98,39 @@ test('isMeaninglessCoarseClick flags stray Window clicks without pointNorm or ac
   assert.equal(isMeaninglessCoarseClick(stray, { automationId: '', name: 'Rectangle', controlType: 'Button' }), false);
   assert.equal(isMeaninglessCoarseClick({ ...stray, pointNorm: [0.2, 0.3] }, null), false);
 });
+
+test('normalizeStepFlow reproduces exact 4 Paint shapes (Rectangle, Rounded rectangle, Triangle, Right triangle) and prunes undone Polygon', () => {
+  const mkState = (tool) => ({ elements: [{ automationId: '', role: 'Button', name: tool, enabled: true, selected: true }] });
+  const win = { process: 'mspaint', title: 'Untitled - Paint' };
+  const target = { automationId: '', name: 'Untitled - Paint', controlType: 'Window' };
+  const raw = [
+    { seq: 1, event: 'type', window: { process: 'SearchHost' }, target: { automationId: 'SearchTextBox', name: '', controlType: 'Edit' } },
+    { seq: 3, event: 'click', window: win, target, capture: { preState: mkState('Brushes'), postState: mkState('Rectangle') } },
+    { seq: 4, event: 'dragDrop', window: win, target, motion: { start: [0.28, 0.39], end: [0.37, 0.54] }, capture: { preState: mkState('Rectangle'), postState: mkState('Rounded rectangle') } },
+    { seq: 5, event: 'click', window: win, target, capture: { preState: mkState('Rounded rectangle'), postState: mkState('Polygon') } },
+    { seq: 6, event: 'dragDrop', window: win, target, motion: { start: [0.42, 0.39], end: [0.50, 0.53] }, capture: { preState: mkState('Rounded rectangle'), postState: mkState('Rounded rectangle') } },
+    { seq: 7, event: 'click', window: win, target, capture: { preState: mkState('Polygon'), postState: mkState('Polygon') } },
+    { seq: 8, event: 'dragDrop', window: win, target, motion: { start: [0.56, 0.36], end: [0.67, 0.49] }, capture: { preState: mkState('Polygon'), postState: mkState('Polygon') } },
+    { seq: 9, event: 'doubleClick', window: win, target, capture: { preState: mkState('Polygon'), postState: mkState('Polygon') } },
+    { seq: 10, event: 'click', window: win, target, capture: { preState: mkState('Triangle'), postState: mkState('Triangle') } },
+    { seq: 11, event: 'keypress', window: win, target: { automationId: 'scrollViewer', name: '', controlType: 'Pane' }, key: 'Z', modifiers: ['Control'], capture: { preState: mkState('Triangle'), postState: mkState('Triangle') } },
+    { seq: 12, event: 'dragDrop', window: win, target, motion: { start: [0.56, 0.34], end: [0.66, 0.50] }, capture: { preState: mkState('Triangle'), postState: mkState('Right triangle') } },
+    { seq: 13, event: 'click', window: win, target, capture: { preState: mkState('Triangle'), postState: mkState('Right triangle') } },
+    { seq: 14, event: 'doubleClick', window: win, target, capture: { preState: mkState('Triangle'), postState: mkState('Right triangle') } },
+    { seq: 15, event: 'dragDrop', window: win, target, motion: { start: [0.28, 0.58], end: [0.38, 0.70] }, capture: { preState: mkState('Right triangle'), postState: mkState('Right triangle') } },
+  ];
+  const plan = normalizeStepFlow(raw, 'mspaint');
+  const summary = plan.map(s => s._forcedTool ? `select:${s._forcedTool}` : `${s.event}:${s.capture.preState.elements[0].name}`);
+  assert.deepEqual(summary, [
+    'select:Rectangle',
+    'dragDrop:Rectangle',
+    'select:Rounded rectangle',
+    'dragDrop:Rounded rectangle',
+    'select:Triangle',
+    'dragDrop:Triangle',
+    'select:Right triangle',
+    'dragDrop:Right triangle',
+  ]);
+});
+
 
