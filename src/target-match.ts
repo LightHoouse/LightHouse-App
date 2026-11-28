@@ -336,12 +336,12 @@ export function buildLaunchGuidance(stepWindow: { process?: string; title?: stri
   const url = typeof stepWindow?.url === 'string' ? stepWindow.url.trim() : '';
   const pageTitle = cleanBrowserTitle(stepWindow?.title || '');
   if (url) {
-    return `${appName} belum terbuka. Buka browser lalu kunjungi ${url} — panduan akan otomatis lanjut begitu halaman terbuka.`;
+    return `${appName} belum terbuka. Buka browser dan kunjungi ${url} dulu, lalu tekan Alt+L lagi.`;
   }
   if (/^(chrome|msedge|brave|firefox|opera|vivaldi|arc)$/i.test((stepWindow?.process || '').replace(/\.exe$/i, '')) && pageTitle) {
-    return `${appName} belum terbuka. Buka browser lalu masuk ke "${pageTitle}" — panduan akan otomatis lanjut begitu terbuka.`;
+    return `${appName} belum terbuka. Buka browser ke halaman "${pageTitle}" dulu, lalu tekan Alt+L lagi.`;
   }
-  return `${appName} belum terbuka. Tekan tombol Windows, ketik ${appName}, lalu tekan Enter — panduan akan otomatis lanjut begitu ${appName} terbuka.`;
+  return `${appName} belum terbuka. Buka ${appName} dulu, lalu tekan Alt+L lagi.`;
 }
 
 function titleTokens(text: string): Set<string> {

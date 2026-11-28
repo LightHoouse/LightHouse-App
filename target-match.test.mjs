@@ -139,7 +139,7 @@ test('normalizeStepFlow reproduces exact 4 Paint shapes (Rectangle, Rounded rect
 test('friendlyAppName, buildLaunchGuidance, and browserPageMismatch handle unopened apps and wrong tabs', () => {
   assert.equal(friendlyAppName('mspaint'), 'Paint');
   assert.equal(friendlyAppName('Code.exe'), 'VS Code');
-  assert.match(buildLaunchGuidance({ process: 'mspaint', title: 'Untitled - Paint' }), /Paint belum terbuka.*Windows/);
+  assert.match(buildLaunchGuidance({ process: 'mspaint', title: 'Untitled - Paint' }), /Paint belum terbuka.*Alt\+L/);
   assert.match(buildLaunchGuidance({ process: 'chrome', title: 'Login - Google Chrome', url: 'http://localhost:3000/login' }), /localhost:3000\/login/);
   assert.equal(
     browserPageMismatch({ title: 'Login App - Google Chrome', url: 'http://localhost:3000/login' }, { title: 'New Tab - Brave' }).mismatch,

@@ -322,16 +322,6 @@ async function guide(input:any){
  let effectiveBboxNorm:number[]|null=command.step.capture?.details?.bboxNorm||null;
  const inferred=command.step._forcedTarget||(target?inferActivatedTarget(command.step):null);
  let resolution:any=target?await native(['resolve',target.handle,Buffer.from(JSON.stringify(inferred||command.step.target)).toString('base64')]):{resolved:false,reason:matches.length>1?'Ada beberapa jendela aplikasi. Buka jendela yang kamu pakai, lalu tekan Alt+L lagi.':buildLaunchGuidance(command.step.window)};
- if(!target&&matches.length===0){
-  startAppWaiter(command,'app');
-  try{
-   const tb=await native(['taskbar-search']);
-   if(tb?.resolved&&tb.bounds&&pointHelperAtBounds(tb.bounds)){
-    const appName=friendlyAppName(command.step.window?.process||'');
-    resolution.reason=`${appName} belum terbuka. Klik tombol ${tb.label||'Search'} yang ditunjuk kursor biru, ketik ${appName}, lalu tekan Enter — panduan otomatis lanjut begitu terbuka.`;
-   }
-  }catch{}
- }
  let targetSnapshot=snapshot;
  const ensureTargetSnapshot=async()=>{if(target&&(!Array.isArray(targetSnapshot?.elements)||!targetSnapshot.elements.length||target.handle!==context?.handle)){targetSnapshot=await native(['snapshot',target.handle]).catch(()=>({visibleNames:[],elements:[]}));}return targetSnapshot;};
  if(target&&inferred){
@@ -358,13 +348,7 @@ async function guide(input:any){
  }
  const pageCheck=target&&!resolution.resolved&&isBrowser(command.step.window.process)?browserPageMismatch(command.step.window,target):{mismatch:false,expectedLabel:''};
  if(pageCheck.mismatch){
-  startAppWaiter(command,'page');
-  let pointed=false;
-  try{
-   const ab=await native(['address-bar',target!.handle]);
-   if(ab?.resolved&&ab.bounds)pointed=pointHelperAtBounds(ab.bounds);
-  }catch{}
-  resolution={resolved:false,reason:pointed?`Kamu belum di halaman yang sama. Klik address bar yang ditunjuk kursor biru, lalu buka ${pageCheck.expectedLabel} — panduan otomatis lanjut begitu halamannya terbuka.`:`Kamu belum di halaman yang sama. Buka ${pageCheck.expectedLabel} di address bar browser (tekan Ctrl + L) — panduan otomatis lanjut begitu halamannya terbuka.`};
+  resolution={resolved:false,reason:`Kamu belum di halaman yang sama. Buka ${pageCheck.expectedLabel} di browser dulu, lalu tekan Alt+L lagi.`};
  }
  const bbox=effectiveBboxNorm;
  const useBbox=!pageCheck.mismatch&&Array.isArray(bbox)&&bbox.length===4&&bbox.every((v:unknown)=>typeof v==='number'&&Number.isFinite(v))&&resolution.windowBounds&&resolution.windowBounds.width>0&&resolution.windowBounds.height>0&&((!resolution.resolved)||(resolution.strategy==='document-viewport'&&command.step.event!=='dragDrop'&&command.step.event!=='scroll'&&(bbox[2]<0.85||bbox[3]<0.85)));
