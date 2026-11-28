@@ -67,14 +67,16 @@ class Bridge {
   static List<Tuple<long,IntPtr,Dictionary<string,object>>> Enrich=new List<Tuple<long,IntPtr,Dictionary<string,object>>>();
   static Dictionary<string,object> State(IntPtr h){
     var names=new List<string>();var elements=new List<object>();
+    var root=AutomationElement.FromHandle(h).Current.BoundingRectangle;
     foreach(AutomationElement e in AutomationElement.FromHandle(h).FindAll(TreeScope.Descendants,Condition.TrueCondition)){
       try{var c=e.Current;if(c.IsOffscreen||c.IsPassword||c.ControlType==ControlType.Edit||c.ControlType==ControlType.Document)continue;
         string name=c.Name??"";if(name.Length>300)continue;if(name!=""&&!names.Contains(name))names.Add(name);
+        var b=c.BoundingRectangle;object bounds=null;if(root.Width>0&&root.Height>0&&b.Width>0&&b.Height>0)bounds=new double[]{Math.Max(0,Math.Min(1,(b.X-root.X)/root.Width)),Math.Max(0,Math.Min(1,(b.Y-root.Y)/root.Height)),Math.Max(0,Math.Min(1,b.Width/root.Width)),Math.Max(0,Math.Min(1,b.Height/root.Height))};
         object value;bool? selected=null,checkedValue=null,expanded=null;
         if(e.TryGetCurrentPattern(SelectionItemPattern.Pattern,out value))selected=((SelectionItemPattern)value).Current.IsSelected;
         if(e.TryGetCurrentPattern(TogglePattern.Pattern,out value))checkedValue=((TogglePattern)value).Current.ToggleState==ToggleState.On;
         if(e.TryGetCurrentPattern(ExpandCollapsePattern.Pattern,out value))expanded=((ExpandCollapsePattern)value).Current.ExpandCollapseState==ExpandCollapseState.Expanded;
-        elements.Add(new {automationId=c.AutomationId??"",role=c.ControlType.ProgrammaticName.Replace("ControlType.",""),name=name,enabled=c.IsEnabled,selected=selected,checkedValue=checkedValue,expanded=expanded});if(elements.Count>=100)break;
+        elements.Add(new {automationId=c.AutomationId??"",role=c.ControlType.ProgrammaticName.Replace("ControlType.",""),name=name,enabled=c.IsEnabled,selected=selected,checkedValue=checkedValue,expanded=expanded,boundsNorm=bounds});if(elements.Count>=100)break;
       }catch{}
     }
     return new Dictionary<string,object>{{"windowTitle",Title(h)},{"visibleNames",names},{"elements",elements},{"observedAt",DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}};
@@ -96,6 +98,16 @@ class Bridge {
   static bool Allowed(IntPtr h){try{string p=ProcessName(h);return h!=IntPtr.Zero && IsWindowVisible(h) && p!="Lighthouse" && p!="electron" && p!="LighthouseBridge";}catch{return false;}}
   static bool ChatVisible(){bool visible=false;EnumWindows((h,p)=>{try{if(IsWindowVisible(h)&&Title(h)=="Lighthouse Chat"){visible=true;return false;}}catch{}return true;},IntPtr.Zero);return visible;}
   static bool ChatFocused(){try{return Title(GetForegroundWindow())=="Lighthouse Chat";}catch{return false;}}
+  // The chat and helper windows are transparent/pass-through overlays. Windows
+  // can still report one of those overlays from WindowFromPoint while the
+  // pointer event is forwarded to the student's application. Treat those
+  // specific overlays as belonging to the watched target; other windows must
+  // continue to be rejected so a guide cannot complete from an unrelated app.
+  static bool IsGuideOverlay(IntPtr h){
+    string title=Title(h);
+    return title=="Lighthouse Chat"||title=="Lighthouse Buddy"||title=="Lighthouse Highlight";
+  }
+  static bool PointInWindow(IntPtr h,Point p){try{Rect r;if(!GetWindowRect(h,out r))return false;return p.x>=r.left&&p.x<r.right&&p.y>=r.top&&p.y<r.bottom;}catch{return false;}}
   static bool InWindow(AutomationElement e) {
     for(int i=0;e!=null && i<40;i++,e=TreeWalker.RawViewWalker.GetParent(e))
       if(e.Current.NativeWindowHandle==Window.ToInt32())return true;
@@ -106,7 +118,7 @@ class Bridge {
     var name=c.ControlType==ControlType.Edit||c.ControlType==ControlType.Document?"":c.Name;
     return new Dictionary<string,object>{{"automationId",c.AutomationId??""},{"name",(name??"").Substring(0,Math.Min(300,(name??"").Length))},{"controlType",c.ControlType.ProgrammaticName.Replace("ControlType.","")}};
   }
-  static void Emit(string kind,AutomationElement e,string direction,object motion=null,int scrollDelta=0,string key=null,string[] modifiers=null,string button="left") {
+  static void Emit(string kind,AutomationElement e,string direction,object motion=null,int scrollDelta=0,string key=null,string[] modifiers=null,string button="left",double[] pointNorm=null) {
     if(e==null || !InWindow(e))return;
     var t=Target(e);
     if((string)t["automationId"]=="" && (string)t["name"]=="" && (string)t["controlType"]=="Document"){t["automationId"]="__document__";t["name"]="Canvas";}
@@ -124,6 +136,7 @@ class Bridge {
     Enrich.Add(Tuple.Create(now+400,Window,row));
     if(direction!=null)row["direction"]=direction;
     if(motion!=null)row["motion"]=motion;
+    if(pointNorm!=null)row["pointNorm"]=pointNorm;
     row["modifiers"]=modifiers??Modifiers();row["button"]=button;if(key!=null)row["key"]=key;
     if(kind=="scroll")row["scrollDelta"]=new int[]{0,scrollDelta};
     Write(new {kind="step",step=row});
@@ -136,7 +149,8 @@ class Bridge {
     if(code>=0 && (move || m==0x201 || m==0x202 || m==0x204 || m==0x205 || m==0x207 || m==0x208 || m==0x20A)) {
       var value=(MouseData)Marshal.PtrToStructure(data,typeof(MouseData));
       var root=GetAncestor(WindowFromPoint(value.point),2);
-      if(!StopRequested && Pending.Count<200 && (!RecordAll || InSelectedDisplay(value.point)) && (RecordAll?Allowed(root):root==Window))Pending.Enqueue(Tuple.Create(m,value,root));
+      var owner=PointInWindow(Window,value.point)?Window:root;
+      if(!StopRequested && Pending.Count<200 && (!RecordAll || InSelectedDisplay(value.point)) && (RecordAll?(Allowed(root)||PointInWindow(Window,value.point)):(root==Window||IsGuideOverlay(root)||PointInWindow(Window,value.point))))Pending.Enqueue(Tuple.Create(m,value,owner));
     }
     if(m==0x202||m==0x208)MouseHeld=false;
     return CallNextHookEx(Hook,code,message,data);
@@ -221,7 +235,15 @@ class Bridge {
             motion=new {points=points,start=new double[]{(p.x-b.X)/b.Width,(p.y-b.Y)/b.Height},end=new double[]{(finish.x-b.X)/b.Width,(finish.y-b.Y)/b.Height}};
           }
           if(message==0x20A){var container=element;while(container!=null&&InWindow(container)){object pattern;if(container.TryGetCurrentPattern(ScrollPattern.Pattern,out pattern)){element=container;break;}container=TreeWalker.ControlViewWalker.GetParent(container);}}
-          Emit(drag?"dragDrop":item.Item1==0x20A?"scroll":item.Item1==0x204?"rightClick":"click",element,item.Item1==0x20A?((short)(item.Item2.mouseData>>16)>0?"up":"down"):null,motion,item.Item1==0x20A?(short)(item.Item2.mouseData>>16):0,null,null,item.Item1==0x207?"middle":item.Item1==0x204?"right":"left");
+          double[] pointNorm=null;
+          bool identified=!drag&&message!=0x20A&&element!=null;
+          if(identified){try{var c=element.Current;identified=c.AutomationId!=""||c.Name!=""||c.ControlType!=ControlType.Window;}catch{identified=false;}}
+          if(!drag&&message!=0x20A&&!identified){
+            var rootBounds=AutomationElement.FromHandle(Window).Current.BoundingRectangle;
+            if(rootBounds.Width>0&&rootBounds.Height>0)pointNorm=new double[]{Math.Max(0,Math.Min(1,(p.x-rootBounds.X)/rootBounds.Width)),Math.Max(0,Math.Min(1,(p.y-rootBounds.Y)/rootBounds.Height))};
+            element=AutomationElement.FromHandle(Window);
+          }
+          Emit(drag?"dragDrop":item.Item1==0x20A?"scroll":item.Item1==0x204?"rightClick":"click",element,item.Item1==0x20A?((short)(item.Item2.mouseData>>16)>0?"up":"down"):null,motion,item.Item1==0x20A?(short)(item.Item2.mouseData>>16):0,null,null,item.Item1==0x207?"middle":item.Item1==0x204?"right":"left",pointNorm);
         }
         while(Shortcuts.Count>0){var command=Shortcuts.Dequeue();if(RecordAll)Window=command.Item1;var focused=AutomationElement.FocusedElement;if(focused!=null&&InWindow(focused))Emit("keypress",focused,null,null,0,command.Item2,command.Item3);}
         while(TypedPending.Count>0){
@@ -248,6 +270,9 @@ class Bridge {
   }
   static AutomationElement Locate(Dictionary<string,string> t,out string strategy) {
     var root=AutomationElement.FromHandle(Window);
+    if(t["controlType"]=="Window"){
+      try{if((t["name"]==""||root.Current.Name==t["name"])&&(t["automationId"]==""||root.Current.AutomationId==t["automationId"])){strategy="window";return root;}}catch{}
+    }
     var all=root.FindAll(TreeScope.Descendants,Condition.TrueCondition);
     if(t["automationId"]=="__document__" && t["controlType"]=="Document") {
       AutomationElement best=null;double bestArea=0;
@@ -296,7 +321,7 @@ class Bridge {
   }
   static void Watch(string data,string action,string gestureData){
     var gesture=gestureData==null?null:Json.Deserialize<Dictionary<string,object>>(Encoding.UTF8.GetString(Convert.FromBase64String(gestureData)));
-    Point? dragStart=null;int pathProgress=0;
+     Point? dragStart=null;int pathProgress=0;
     var target=DecodeTarget(data);string strategy;var element=Locate(target,out strategy);
     var bboxNorm=gesture!=null&&gesture.ContainsKey("bboxNorm")?gesture["bboxNorm"] as System.Collections.ArrayList:null;
     bool useBbox=element==null||(strategy=="document-viewport"&&action!="dragDrop"&&action!="scroll"&&bboxNorm!=null&&bboxNorm.Count==4);
@@ -317,19 +342,25 @@ class Bridge {
         while(Pending.Count>0){var item=Pending.Dequeue();var p=item.Item2.point;
           bool completed=false;
           if(!MatchesModifiers(gesture))continue;
-          if(action=="scroll"&&item.Item1==0x20A&&bounds.Contains(p.x,p.y))completed=gesture==null||!gesture.ContainsKey("direction")||(string)gesture["direction"]==((short)(item.Item2.mouseData>>16)>0?"up":"down");
+          if(action=="scroll"&&item.Item1==0x20A&&(bounds.Contains(p.x,p.y)||item.Item3==Window))completed=gesture==null||!gesture.ContainsKey("direction")||(string)gesture["direction"]==((short)(item.Item2.mouseData>>16)>0?"up":"down");
           else if(action=="dragDrop"&&gesture!=null){
             var start=(System.Collections.ArrayList)gesture["start"];var end=(System.Collections.ArrayList)gesture["end"];
             double sx=bounds.X+Convert.ToDouble(start[0])*bounds.Width,sy=bounds.Y+Convert.ToDouble(start[1])*bounds.Height,ex=bounds.X+Convert.ToDouble(end[0])*bounds.Width,ey=bounds.Y+Convert.ToDouble(end[1])*bounds.Height;
             bool middle=gesture.ContainsKey("button")&&(string)gesture["button"]=="middle";
             var points=gesture.ContainsKey("points")?(System.Collections.ArrayList)gesture["points"]:null;
-            if(item.Item1==(middle?0x207:0x201)){pathProgress=0;dragStart=Math.Abs(p.x-sx)<=24&&Math.Abs(p.y-sy)<=24?(Point?)p:null;}
-            if(item.Item1==0x200&&dragStart.HasValue&&points!=null){
+             if(item.Item1==(middle?0x207:0x201)){pathProgress=0;dragStart=Math.Abs(p.x-sx)<=24&&Math.Abs(p.y-sy)<=24?(Point?)p:null;}
+             if(item.Item1==0x200&&dragStart.HasValue&&points!=null){
               for(int i=pathProgress+1;i<Math.Min(points.Count,pathProgress+7);i++){var pt=(System.Collections.ArrayList)points[i];if(Math.Abs(p.x-(bounds.X+Convert.ToDouble(pt[0])*bounds.Width))<=30&&Math.Abs(p.y-(bounds.Y+Convert.ToDouble(pt[1])*bounds.Height))<=30)pathProgress=i;}
             }
-            if(item.Item1==(middle?0x208:0x202)){completed=(points==null||pathProgress>=Math.Max(0,points.Count-5))&&dragStart.HasValue&&Math.Abs(p.x-ex)<=24&&Math.Abs(p.y-ey)<=24;dragStart=null;}
+             if(item.Item1==(middle?0x208:0x202)){completed=(points==null||pathProgress>=Math.Max(0,points.Count-5))&&dragStart.HasValue&&Math.Abs(p.x-ex)<=24&&Math.Abs(p.y-ey)<=24;dragStart=null;}
           }
-          else if(action!="scroll"&&action!="dragDrop"&&action!="keypress"&&item.Item1==(action=="rightClick"?0x204:0x201)&&bounds.Contains(p.x,p.y))completed=true;
+          else if(action!="scroll"&&action!="dragDrop"&&action!="keypress"&&item.Item1==(action=="rightClick"?0x204:0x201)){
+            var expected=bounds.Location+new System.Windows.Vector(bounds.Width/2,bounds.Height/2);
+            if(gesture!=null&&gesture.ContainsKey("pointNorm")){
+              var point=(System.Collections.ArrayList)gesture["pointNorm"];if(point.Count>=2)expected=new System.Windows.Point(bounds.X+Convert.ToDouble(point[0])*bounds.Width,bounds.Y+Convert.ToDouble(point[1])*bounds.Height);
+            }
+            completed=Math.Abs(p.x-expected.X)<=28&&Math.Abs(p.y-expected.Y)<=28;
+          }
           if(completed){Write(new {kind=action=="scroll"||action=="dragDrop"||action=="keypress"?"gesture-completed":"target-clicked"});Application.ExitThread();return;}
         }
         if(!IsWindowVisible(Window)){Write(new {kind="target-lost"});Application.ExitThread();return;}

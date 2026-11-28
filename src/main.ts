@@ -36,7 +36,7 @@ let shortcutHelper:ChildProcess|undefined;
 let chatAnchor={x:0,y:0};
 let guidePoint:{x:number;y:number}|undefined,guideWatcher:ChildProcess|undefined,buddyPosition:{x:number;y:number}|undefined;
 let chatSize={expanded:false,width:116,height:180};
-let chatPlacement='',guideVersion=0,lastStepId='';
+let chatPlacement='',guideVersion=0,lastStepId='',guideAbort:AbortController|undefined;
 let conversation:{role:'user'|'assistant';content:string}[]=[];
 let pendingFile:string|undefined,importPreview:any=null;
 let cursorAppearance={color:'#3380ff',shape:'arrow'};
@@ -71,8 +71,9 @@ function state(){const displays=availableDisplays();return {version:app.getVersi
 async function checkForUpdate(){const current=app.getVersion();try{const response=await fetch('https://api.github.com/repos/LightHoouse/LightHouse-App/releases/latest',{headers:{accept:'application/vnd.github+json','user-agent':'Lighthouse-App'},signal:AbortSignal.timeout(8000)});if(!response.ok)throw new Error('release lookup failed');const release=await response.json() as any;const latest=typeof release.tag_name==='string'?release.tag_name.replace(/^v/,''):null;const exeAsset=Array.isArray(release.assets)?release.assets.find((a:any)=>typeof a?.browser_download_url==='string'&&a.browser_download_url.toLowerCase().endsWith('.exe')):null;updateInfo={current,latest,url:typeof release.html_url==='string'?release.html_url:null,downloadUrl:exeAsset?.browser_download_url||null,available:Boolean(latest&&/^\d+\.\d+\.\d+$/.test(latest)&&latest.split('.').reduce((r:number,n:string,i:number)=>r||Math.sign(Number(n)-Number(current.split('-')[0].split('.')[i])),0)>0),checkedAt:Date.now()};}catch{updateInfo={current,latest:null,url:null,downloadUrl:null,available:false,checkedAt:Date.now(),error:'Gagal memeriksa update. Coba lagi.'};}update();return updateInfo;}
 async function installUpdate(){if(recordingId)throw new Error('Selesaikan rekaman sebelum upgrade.');if(!updateInfo.downloadUrl)await checkForUpdate();if(!updateInfo.available||!updateInfo.downloadUrl){await shell.openExternal(updateInfo.url||'https://github.com/LightHoouse/LightHouse-App/releases/latest');return {openedBrowser:true};}const res=await fetch(updateInfo.downloadUrl,{headers:{'user-agent':'Lighthouse-App'},signal:AbortSignal.timeout(120000)});if(!res.ok)throw new Error('Gagal mengunduh installer update.');const file=path.join(tmpdir(),`Lighthouse-Setup-${updateInfo.latest}.exe`);writeFileSync(file,Buffer.from(await res.arrayBuffer()));spawn(file,[],{detached:true,stdio:'ignore'}).unref();setTimeout(()=>{void quit();},300);return {launched:true,version:updateInfo.latest};}
 function update(){for(const w of [panel,toolbar,chat])if(w&&!w.isDestroyed())w.webContents.send('lab:state',state());}
-function hideGuide(){gesturePath=undefined;guideStatus='dismissed';guidePoint=undefined;const observer=guideWatcher;guideWatcher=undefined;observer?.kill();if(marker&&!marker.isDestroyed())marker.hide();if(markerTimer)clearTimeout(markerTimer);}
-function hideChat(){guideVersion++;if(chat&&!chat.isDestroyed())chat.hide();hideGuide();if(!quitting&&session?.role==='student'&&panel&&!panel.isDestroyed()&&!panel.isVisible()&&buddy&&!buddy.isDestroyed())buddy.showInactive();}
+function setChatPassThrough(pass:boolean){if(!chat||chat.isDestroyed())return;try{chat.setIgnoreMouseEvents(pass,{forward:true});}catch{chat.setIgnoreMouseEvents(pass);}}
+function hideGuide(){gesturePath=undefined;guideStatus='dismissed';guidePoint=undefined;setChatPassThrough(false);const observer=guideWatcher;guideWatcher=undefined;observer?.kill();if(marker&&!marker.isDestroyed())marker.hide();if(markerTimer)clearTimeout(markerTimer);}
+function hideChat(){guideVersion++;guideAbort?.abort();if(chat&&!chat.isDestroyed())chat.hide();hideGuide();if(!quitting&&session?.role==='student'&&panel&&!panel.isDestroyed()&&!panel.isVisible()&&buddy&&!buddy.isDestroyed())buddy.showInactive();}
 function showManagement(){showPanel();panel.webContents.send('lab:management-open');}
 function showPanel(){panel.show();panel.focus();panel.webContents.send('lab:panel-open');update();}
 async function flush(){if(upload)return upload;upload=(async()=>{while(queue.length){await api(`/v1/recordings/${recordingId}/steps`,queue[0]);const sent=queue.shift() as any;if(!sent?.enrichment)uploaded++;recordError='';persistRecorder();update();}})();try{await upload;}catch(e){recordError='Menghubungkan ulang?';update();throw e;}finally{upload=undefined;}}
@@ -144,7 +145,7 @@ async function openChat(capturedContext?:WindowInfo){
  chatAnchor=pointer;sizeChat(false);
  // The question surface owns the top layer while it is open. The helper cursor
  // is hidden for this interaction so it cannot sit over the composer or reply.
- buddy.hide();
+  buddy.hide();setChatPassThrough(false);
  chat.setAlwaysOnTop(true,'screen-saver');
  chat.webContents.send('chat:open',{context:studentContext?.process||'Desktop'});chat.show();forceFocusChat();chat.webContents.send('chat:open',{context:studentContext?.process||'Desktop'});setTimeout(()=>{forceFocusChat();},80);update();
 }
@@ -166,8 +167,9 @@ function syncRole(){
  tray.setContextMenu(Menu.buildFromTemplate([{label:'Lighthouse',enabled:false},{label:'Group',click:showPanel},...(session?.role==='student'?[{label:`Tanya Lighthouse Â· ${process.platform==='darwin'?'Option+L':'Alt+L'}`,click:()=>{void openChat();}}]:[]),{type:'separator'},{label:'Tutup Lighthouse',click:()=>{void quit();}}]));update();
 }
 async function quit(){if(recordingId){try{await stop();}catch{persistRecorder();}}quitting=true;app.quit();}
-async function guideStream(body:unknown,requestId:string){
- const response=await fetch(apiBase+'/v1/guide',{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${session!.token}`},body:JSON.stringify({...body as object,stream:true}),signal:AbortSignal.timeout(150000)});
+async function guideStream(body:unknown,requestId:string,requestSignal?:AbortSignal){
+ const signal=requestSignal?AbortSignal.any([requestSignal,AbortSignal.timeout(150000)]):AbortSignal.timeout(150000);
+ const response=await fetch(apiBase+'/v1/guide',{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${session!.token}`},body:JSON.stringify({...body as object,stream:true}),signal});
  if(!response.ok){const data=await response.json() as any;throw new Error(data.error||'Jawaban belum tersedia.');}
  if(!response.headers.get('content-type')?.includes('application/x-ndjson'))return response.json();
  if(!response.body)throw new Error('Jawaban kosong.');
@@ -178,8 +180,8 @@ async function guideStream(body:unknown,requestId:string){
 }
 function setGesture(r:{x:number;y:number;width:number;height:number},step:any){
  const point=(v:number[])=>({x:r.x+r.width*v[0]-16,y:r.y+r.height*v[1]-16});
- if(step.event==='dragDrop'&&step.motion)gesturePath={start:point(step.motion.start),end:point(step.motion.end),points:step.motion.points?.map(point),started:gesturePath?.started||performance.now()};
- else if(step.event==='scroll')gesturePath={start:point([.5,.5]),end:point([.5,step.direction==='up'?.35:.65]),started:gesturePath?.started||performance.now()};
+  if(step.event==='dragDrop'&&step.motion)gesturePath={start:point(step.motion.start),end:point(step.motion.end),points:step.motion.points?.map(point),started:gesturePath?.started||performance.now()};
+  else if(step.event==='scroll')gesturePath={start:point([.5,.5]),end:point([.5,step.direction==='up'?.35:.65]),started:gesturePath?.started||performance.now()};
 }
 async function observeOutcome(target:WindowInfo,command:any,interaction='target-clicked'){
  let outcome:'observed'|'not-observed'|'unverifiable'='unverifiable';
@@ -190,10 +192,13 @@ async function observeOutcome(target:WindowInfo,command:any,interaction='target-
  }
  await api('/v1/ack',{cmdId:command.cmdId,stepId:command.step.stepId,resolved:true,strategy:null,interaction,outcome});
 }
-function watchTarget(target:WindowInfo,locator:unknown,action:string,command:any){
- const child=spawn(nativePath(),['watch',target.handle,Buffer.from(JSON.stringify(locator)).toString('base64'),action,Buffer.from(JSON.stringify({...command.step.motion,bboxNorm:command.step.capture?.details?.bboxNorm||null,direction:command.step.direction||'',button:command.step.button||'left',modifiers:command.step.modifiers||[],key:command.step.key||''})).toString('base64')],{windowsHide:true,stdio:['ignore','pipe','pipe']});guideWatcher=child;guideStatus='watching';
- createInterface({input:child.stdout!}).on('line',line=>{try{if(guideWatcher!==child)return;const event=JSON.parse(line.replace(/^\uFEFF/,''));if(event.kind==='target-position'){const b=event.bounds;if([b.x,b.y,b.width,b.height].every(Number.isFinite)&&b.width>0&&b.height>0){const r=screen.screenToDipRect(null,{x:Math.round(b.x),y:Math.round(b.y),width:Math.round(b.width),height:Math.round(b.height)});guidePoint={x:r.x+r.width/2-16,y:r.y+r.height/2-16};setGesture(r,command.step);}}else if(event.kind==='target-clicked'||event.kind==='gesture-completed'||event.kind==='target-lost'||event.kind==='error'){hideGuide();guideStatus=event.kind;if(event.kind==='target-clicked'||event.kind==='gesture-completed')void observeOutcome(target,command,event.kind).catch(()=>{});chat.webContents.send('chat:target',{status:event.kind==='target-clicked'?'clicked':event.kind==='gesture-completed'?'gesture':'lost'});}}catch{}});
- child.on('error',()=>{if(guideWatcher===child){hideGuide();guideStatus='watch-error';}});child.on('exit',(code)=>{if(guideWatcher===child){hideGuide();guideStatus='watch-exit-'+code;}});
+function watchTarget(target:WindowInfo,locator:unknown,action:string,command:any):Promise<void>{
+ const child=spawn(nativePath(),['watch',target.handle,Buffer.from(JSON.stringify(locator)).toString('base64'),action,Buffer.from(JSON.stringify({...command.step.motion,pointNorm:command.step.pointNorm||null,bboxNorm:command.step.capture?.details?.bboxNorm||null,direction:command.step.direction||'',button:command.step.button||'left',modifiers:command.step.modifiers||[],key:command.step.key||''})).toString('base64')],{windowsHide:true,stdio:['ignore','pipe','pipe']});guideWatcher=child;guideStatus='watching';
+ return new Promise((resolve,reject)=>{
+  let ready=false;const timer=setTimeout(()=>{if(!ready){child.kill();reject(new Error('Mouse helper belum siap. Coba lagi.'));}},5000);
+  createInterface({input:child.stdout!}).on('line',line=>{try{if(guideWatcher!==child)return;const event=JSON.parse(line.replace(/^\uFEFF/,''));if(event.kind==='ready'){ready=true;clearTimeout(timer);resolve();return;}if(event.kind==='target-position'){const b=event.bounds;if([b.x,b.y,b.width,b.height].every(Number.isFinite)&&b.width>0&&b.height>0){const r=screen.screenToDipRect(null,{x:Math.round(b.x),y:Math.round(b.y),width:Math.round(b.width),height:Math.round(b.height)});guidePoint={x:r.x+r.width/2-16,y:r.y+r.height/2-16};setGesture(r,command.step);}}else if(event.kind==='target-clicked'||event.kind==='gesture-completed'||event.kind==='target-lost'||event.kind==='error'){hideGuide();guideStatus=event.kind;if(event.kind==='target-clicked'||event.kind==='gesture-completed')void observeOutcome(target,command,event.kind).catch(()=>{});chat.webContents.send('chat:target',{status:event.kind==='target-clicked'?'clicked':event.kind==='gesture-completed'?'gesture':'lost'});}}catch{}});
+  child.on('error',()=>{clearTimeout(timer);if(!ready)reject(new Error('Mouse helper tidak tersedia.'));if(guideWatcher===child){hideGuide();guideStatus='watch-error';}});child.on('exit',(code)=>{clearTimeout(timer);if(!ready)reject(new Error('Mouse helper gagal dimulai.'));if(guideWatcher===child){hideGuide();guideStatus='watch-exit-'+code;}});
+ });
 }
 const browserPattern=/^(?:chrome|msedge|brave|firefox|opera|vivaldi|arc|safari|chromium|waterfox|zen|com\.google\.chrome|com\.brave\.browser|com\.microsoft\.edgemac|org\.mozilla\.firefox|com\.apple\.safari|company\.thebrowser\.browser|com\.operasoftware\.opera|com\.vivaldi\.vivaldi)(?:\.exe)?$/i;
 function isBrowser(processName:string){return browserPattern.test((processName||'').trim());}
@@ -205,9 +210,17 @@ async function guide(input:any){
  const snapshot=context?await native(['snapshot',context.handle]):{visibleNames:[]};
  const question=typeof input?.question==='string'?input.question.trim().slice(0,1000):'';
  if(!question&&!input?.next)throw new Error('Tulis pertanyaanmu dulu.');
- hideGuide();const requestVersion=++guideVersion;
- const command=await guideStream({...(input?.next&&lastRecording?{recordingId:lastRecording}:{}),question,history:conversation.slice(-8),...(lastStepId?{currentStepId:lastStepId}:{}),afterSeq:input?.next?lastSeq:0,visibleNames:snapshot.visibleNames||[],activeProcess:context?.process||''},typeof input?.requestId==='string'?input.requestId.slice(0,80):'');
- if(requestVersion!==guideVersion)throw new Error('Pertanyaan dibatalkan.');
+ // The chat UI schedules an automatic "next" after a gesture. A manual
+ // next request can arrive in the same 900 ms window; do not let the second
+ // request replace the native watcher that is already waiting for input.
+ if(input?.next&&guideWatcher)throw new Error('Langkah sebelumnya belum selesai.');
+ hideGuide();const requestVersion=++guideVersion;guideAbort?.abort();const requestAbort=new AbortController();guideAbort=requestAbort;
+ let command:any;
+ const visibleElements=Array.isArray((snapshot as any).elements)?(snapshot as any).elements.slice(0,100).map((element:any)=>({automationId:typeof element?.automationId==='string'?element.automationId.slice(0,300):'',role:typeof element?.role==='string'?element.role.slice(0,80):'',name:typeof element?.name==='string'?element.name.slice(0,300):'',enabled:element?.enabled===true,selected:typeof element?.selected==='boolean'?element.selected:null,checkedValue:typeof element?.checkedValue==='boolean'?element.checkedValue:null,expanded:typeof element?.expanded==='boolean'?element.expanded:null,boundsNorm:Array.isArray(element?.boundsNorm)&&element.boundsNorm.length===4?element.boundsNorm:null})) : [];
+ try{command=await guideStream({...(input?.next&&lastRecording?{recordingId:lastRecording}:{}),question,history:conversation.slice(-8),...(lastStepId?{currentStepId:lastStepId}:{}),afterSeq:input?.next?lastSeq:0,visibleNames:snapshot.visibleNames||[],visibleElements,activeProcess:context?.process||''},typeof input?.requestId==='string'?input.requestId.slice(0,80):'',requestAbort.signal);}
+ catch(error){if(requestAbort.signal.aborted||requestVersion!==guideVersion)throw new Error('Pertanyaan dibatalkan.');throw error;}
+ if(requestVersion!==guideVersion||requestAbort.signal.aborted){throw new Error('Pertanyaan dibatalkan.');}
+ if(guideAbort===requestAbort)guideAbort=undefined;
  if(question&&command.explanation){conversation.push({role:'user',content:question},{role:'assistant',content:command.explanation});conversation=conversation.slice(-8);}
  hideGuide();if(command.answerMode==='explain'||command.answerMode==='clarify')return {message:command.explanation,source:command.source,resolved:false,answerMode:command.answerMode};if(command.done)return {done:true,message:'Kamu sudah sampai di akhir rekaman.'};
  const windows:WindowInfo[]=await native(['windows']);const matches=windows.filter(w=>sameApp(command.step.window.process,w.process));
@@ -216,7 +229,17 @@ async function guide(input:any){
  const bbox=command.step.capture?.details?.bboxNorm;
  const useBbox=Array.isArray(bbox)&&bbox.length===4&&bbox.every((v:unknown)=>typeof v==='number'&&Number.isFinite(v))&&resolution.windowBounds&&resolution.windowBounds.width>0&&resolution.windowBounds.height>0&&((!resolution.resolved)||(resolution.strategy==='document-viewport'&&command.step.event!=='dragDrop'&&command.step.event!=='scroll'&&(bbox[2]<0.85||bbox[3]<0.85)));
  if(useBbox){const wb=resolution.windowBounds;resolution={resolved:true,strategy:'window-bbox',bounds:{x:wb.x+bbox[0]*wb.width,y:wb.y+bbox[1]*wb.height,width:Math.max(24,bbox[2]*wb.width),height:Math.max(24,bbox[3]*wb.height)}};}
- if(resolution.resolved){const b=resolution.bounds;if(![b.x,b.y,b.width,b.height].every(Number.isFinite)||b.width<=0||b.height<=0)throw new Error('Elemen belum bisa ditunjuk.');if(target&&context?.handle!==target.handle){try{await native(['bring-front',target.handle]);}catch{}if(chat&&!chat.isDestroyed()&&chat.isVisible()){chat.setAlwaysOnTop(true,'screen-saver');chat.moveTop();}}const r=screen.screenToDipRect(null,{x:Math.round(b.x),y:Math.round(b.y),width:Math.round(b.width),height:Math.round(b.height)});guidePoint={x:r.x+r.width/2-22,y:r.y+r.height/2-22};setGesture(r,command.step);buddy.setAlwaysOnTop(true,'screen-saver');watchTarget(target!,command.step.target,command.step.event,command);lastSeq=command.step.seq;lastRecording=command.step.recordingId;lastStepId=command.step.stepId;}
+ if(resolution.resolved){const b=resolution.bounds;if(![b.x,b.y,b.width,b.height].every(Number.isFinite)||b.width<=0||b.height<=0)throw new Error('Elemen belum bisa ditunjuk.');if(target&&context?.handle!==target.handle){try{await native(['bring-front',target.handle]);}catch{}if(chat&&!chat.isDestroyed()&&chat.isVisible()){chat.setAlwaysOnTop(true,'screen-saver');chat.moveTop();}}const r=screen.screenToDipRect(null,{x:Math.round(b.x),y:Math.round(b.y),width:Math.round(b.width),height:Math.round(b.height)});const pointNorm=Array.isArray(command.step.pointNorm)&&command.step.pointNorm.length===2?command.step.pointNorm:null;guidePoint=pointNorm?{x:r.x+r.width*pointNorm[0]-22,y:r.y+r.height*pointNorm[1]-22}:{x:r.x+r.width/2-22,y:r.y+r.height/2-22};setGesture(r,command.step);buddy.setAlwaysOnTop(true,'screen-saver');
+   // Do not expose the guide until the native hook has installed its
+   // low-level listener. The promise resolves on the native `ready` event,
+   // while the child continues watching in the background until the gesture
+   // completes or hideGuide() cancels it. This removes the race where a fast
+   // wheel event arrived during the old 150 ms readiness window.
+   const watcher=watchTarget(target!,command.step.target,command.step.event,command);
+   setChatPassThrough(true);
+   await watcher;
+   lastSeq=command.step.seq;lastRecording=command.step.recordingId;lastStepId=command.step.stepId;
+ }
  await api('/v1/ack',{cmdId:command.cmdId,stepId:command.step.stepId,resolved:Boolean(resolution.resolved),strategy:resolution.strategy||null});
  return {message:command.explanation||command.say,instruction:command.say,resolved:Boolean(resolution.resolved),reason:resolution.reason||'',event:command.step.event,shortcut:[...(command.step.modifiers||[]),command.step.key||''].filter(Boolean).join(' + '),source:command.source,seq:command.step.seq,total:command.total};
 }
