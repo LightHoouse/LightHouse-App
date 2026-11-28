@@ -146,3 +146,53 @@ export function matchStudentElement(
     },
   };
 }
+
+/**
+ * Find the currently active/selected tool name from preState (e.g. "Rectangle", "Polygon", "Pencil")
+ * so dragDrop instructions can say what shape/tool is being drawn instead of "Drag pada Untitled - Paint."
+ */
+export function detectActiveTool(step: any): string {
+  const pre: SnapshotElement[] = Array.isArray(step?.capture?.preState?.elements) ? step.capture.preState.elements : [];
+  for (const el of pre) {
+    const name = String(el?.name || '').trim();
+    if (!name) continue;
+    if (el.selected === true || el.checkedValue === true) {
+      if (INTERACTIVE_ROLES.has(String(el.role || ''))) return name;
+    }
+  }
+  return '';
+}
+
+/**
+ * Returns true when a step is a stray click on a whole Window/Document with no
+ * activated UIA control and no recorded pointNorm (e.g. clicking empty canvas to deselect).
+ */
+export function isMeaninglessCoarseClick(step: any, inferred: TargetSpec | null): boolean {
+  if (!step || !['click', 'doubleClick'].includes(String(step.event || ''))) return false;
+  if (inferred) return false;
+  if (Array.isArray(step.pointNorm) && step.pointNorm.length === 2) return false;
+  return isCoarseTarget(step);
+}
+
+/**
+ * Build a clear Indonesian step instruction for auto-advance steps so the user
+ * never sees robotic messages like "Klik Untitled - Paint." or "Drag pada Untitled - Paint."
+ */
+export function buildStepInstruction(step: any, inferred: TargetSpec | null, fallbackSay: string): string {
+  const event = String(step?.event || '');
+  if (inferred?.name) {
+    return `Pilih ${inferred.name}.`;
+  }
+  if (event === 'dragDrop') {
+    const tool = detectActiveTool(step);
+    return tool
+      ? `Tarik di kanvas untuk menggambar ${tool} mengikuti arah kursor biru.`
+      : 'Tarik di area kerja mengikuti arah kursor biru.';
+  }
+  if (event === 'keypress') {
+    const shortcut = [...(Array.isArray(step?.modifiers) ? step.modifiers : []), step?.key || ''].filter(Boolean).join(' + ');
+    if (shortcut) return `Tekan ${shortcut}.`;
+  }
+  return fallbackSay;
+}
+

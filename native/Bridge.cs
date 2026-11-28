@@ -371,15 +371,18 @@ class Bridge {
           if(!MatchesModifiers(gesture))continue;
           if(action=="scroll"&&item.Item1==0x20A&&(bounds.Contains(p.x,p.y)||item.Item3==Window))completed=gesture==null||!gesture.ContainsKey("direction")||(string)gesture["direction"]==((short)(item.Item2.mouseData>>16)>0?"up":"down");
           else if(action=="dragDrop"&&gesture!=null){
-            var start=(System.Collections.ArrayList)gesture["start"];var end=(System.Collections.ArrayList)gesture["end"];
-            double sx=bounds.X+Convert.ToDouble(start[0])*bounds.Width,sy=bounds.Y+Convert.ToDouble(start[1])*bounds.Height,ex=bounds.X+Convert.ToDouble(end[0])*bounds.Width,ey=bounds.Y+Convert.ToDouble(end[1])*bounds.Height;
-            bool middle=gesture.ContainsKey("button")&&(string)gesture["button"]=="middle";
-            var points=gesture.ContainsKey("points")?(System.Collections.ArrayList)gesture["points"]:null;
-             if(item.Item1==(middle?0x207:0x201)){pathProgress=0;dragStart=Math.Abs(p.x-sx)<=24&&Math.Abs(p.y-sy)<=24?(Point?)p:null;}
-             if(item.Item1==0x200&&dragStart.HasValue&&points!=null){
-              for(int i=pathProgress+1;i<Math.Min(points.Count,pathProgress+7);i++){var pt=(System.Collections.ArrayList)points[i];if(Math.Abs(p.x-(bounds.X+Convert.ToDouble(pt[0])*bounds.Width))<=30&&Math.Abs(p.y-(bounds.Y+Convert.ToDouble(pt[1])*bounds.Height))<=30)pathProgress=i;}
+            var start=gesture.ContainsKey("start")?gesture["start"] as System.Collections.ArrayList:null;
+            var end=gesture.ContainsKey("end")?gesture["end"] as System.Collections.ArrayList:null;
+            if(start!=null&&end!=null&&start.Count>=2&&end.Count>=2){
+              double sx=bounds.X+Convert.ToDouble(start[0])*bounds.Width,sy=bounds.Y+Convert.ToDouble(start[1])*bounds.Height,ex=bounds.X+Convert.ToDouble(end[0])*bounds.Width,ey=bounds.Y+Convert.ToDouble(end[1])*bounds.Height;
+              bool middle=gesture.ContainsKey("button")&&(string)gesture["button"]=="middle";
+              if(item.Item1==(middle?0x207:0x201)){pathProgress=0;dragStart=Math.Abs(p.x-sx)<=56&&Math.Abs(p.y-sy)<=56?(Point?)p:null;}
+              if(item.Item1==(middle?0x208:0x202)){
+                bool moved=dragStart.HasValue&&Math.Sqrt(Math.Pow(p.x-dragStart.Value.x,2)+Math.Pow(p.y-dragStart.Value.y,2))>=16;
+                completed=moved&&Math.Abs(p.x-ex)<=56&&Math.Abs(p.y-ey)<=56;
+                dragStart=null;
+              }
             }
-             if(item.Item1==(middle?0x208:0x202)){completed=(points==null||pathProgress>=Math.Max(0,points.Count-5))&&dragStart.HasValue&&Math.Abs(p.x-ex)<=24&&Math.Abs(p.y-ey)<=24;dragStart=null;}
           }
           else if(action!="scroll"&&action!="dragDrop"&&action!="keypress"&&item.Item1==(action=="rightClick"?0x204:0x201)){
             var expected=bounds.Location+new System.Windows.Vector(bounds.Width/2,bounds.Height/2);

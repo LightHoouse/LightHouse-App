@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { inferActivatedTarget, matchStudentElement } from './dist/target-match.js';
+import {
+  inferActivatedTarget,
+  matchStudentElement,
+  buildStepInstruction,
+  isMeaninglessCoarseClick,
+} from './dist/target-match.js';
 
 test('inferActivatedTarget detects Rectangle activated from coarse Paint Window click', () => {
   const step = {
@@ -54,3 +59,42 @@ test('matchStudentElement locates Rectangle on student live screen JSON regardle
   assert.equal(Math.round(matched.bounds.x), 460);
   assert.equal(Math.round(matched.bounds.y), 106);
 });
+
+test('buildStepInstruction replaces coarse Paint Window wording with clear tool instructions', () => {
+  assert.equal(
+    buildStepInstruction(
+      { event: 'click', target: { controlType: 'Window', name: 'Untitled - Paint' } },
+      { automationId: '', name: 'Polygon', controlType: 'Button' },
+      'Klik Untitled - Paint.',
+    ),
+    'Pilih Polygon.',
+  );
+  assert.equal(
+    buildStepInstruction(
+      {
+        event: 'dragDrop',
+        target: { controlType: 'Window', name: 'Untitled - Paint' },
+        capture: { preState: { elements: [{ role: 'Button', name: 'Rectangle', selected: true }] } },
+      },
+      null,
+      'Drag pada Untitled - Paint.',
+    ),
+    'Tarik di kanvas untuk menggambar Rectangle mengikuti arah kursor biru.',
+  );
+  assert.equal(
+    buildStepInstruction(
+      { event: 'keypress', modifiers: ['Control'], key: 'Z', target: { controlType: 'Pane', name: '' } },
+      null,
+      'Gunakan shortcut pada scrollViewer.',
+    ),
+    'Tekan Control + Z.',
+  );
+});
+
+test('isMeaninglessCoarseClick flags stray Window clicks without pointNorm or activated tool', () => {
+  const stray = { event: 'click', target: { controlType: 'Window', name: 'Untitled - Paint' } };
+  assert.equal(isMeaninglessCoarseClick(stray, null), true);
+  assert.equal(isMeaninglessCoarseClick(stray, { automationId: '', name: 'Rectangle', controlType: 'Button' }), false);
+  assert.equal(isMeaninglessCoarseClick({ ...stray, pointNorm: [0.2, 0.3] }, null), false);
+});
+

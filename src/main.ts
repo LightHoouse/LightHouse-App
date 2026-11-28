@@ -4,7 +4,7 @@ import {portableSchema,mergeEvent} from './portable.js';
 import {app,dialog,shell,BrowserWindow,ipcMain,screen,safeStorage,globalShortcut,Tray,Menu,nativeImage,clipboard} from 'electron';
 import {localCrypto} from './local-crypto.js';
 import {verifyOutcome} from './outcome.js';
-import {inferActivatedTarget,matchStudentElement} from './target-match.js';
+import {inferActivatedTarget,matchStudentElement,buildStepInstruction,isMeaninglessCoarseClick} from './target-match.js';
 import {RecorderStore} from './recorder-store.js';
 import {placeChat} from './chat-placement.js';
 import {fileURLToPath} from 'node:url';
@@ -180,9 +180,13 @@ async function guideStream(body:unknown,requestId:string,requestSignal?:AbortSig
  buffer+=decoder.decode();consume(buffer);if(!result)throw new Error('Jawaban terputus. Coba lagi.');return result;
 }
 function setGesture(r:{x:number;y:number;width:number;height:number},step:any){
- const point=(v:number[])=>({x:r.x+r.width*v[0]-16,y:r.y+r.height*v[1]-16});
-  if(step.event==='dragDrop'&&step.motion)gesturePath={start:point(step.motion.start),end:point(step.motion.end),points:step.motion.points?.map(point),started:gesturePath?.started||performance.now()};
-  else if(step.event==='scroll')gesturePath={start:point([.5,.5]),end:point([.5,step.direction==='up'?.35:.65]),started:gesturePath?.started||performance.now()};
+ const point=(v:number[])=>({x:r.x+r.width*v[0]-11,y:r.y+r.height*v[1]-7});
+ if(step.event==='dragDrop'&&step.motion){
+  const start=point(step.motion.start),end=point(step.motion.end);
+  const direct=Math.hypot(end.x-start.x,end.y-start.y)>=35;
+  gesturePath={start,end,points:direct?undefined:step.motion.points?.map(point),started:gesturePath?.started||performance.now()};
+ }
+ else if(step.event==='scroll')gesturePath={start:point([.5,.5]),end:point([.5,step.direction==='up'?.35:.65]),started:gesturePath?.started||performance.now()};
 }
 async function observeOutcome(target:WindowInfo,command:any,interaction='target-clicked'){
  let outcome:'observed'|'not-observed'|'unverifiable'='unverifiable';
@@ -220,9 +224,14 @@ async function guide(input:any){
  hideGuide();const requestVersion=++guideVersion;guideAbort?.abort();const requestAbort=new AbortController();guideAbort=requestAbort;
  let command:any;
  const visibleElements=Array.isArray((snapshot as any).elements)?(snapshot as any).elements.slice(0,100).map((element:any)=>({automationId:typeof element?.automationId==='string'?element.automationId.slice(0,300):'',role:typeof element?.role==='string'?element.role.slice(0,80):'',name:typeof element?.name==='string'?element.name.slice(0,300):'',enabled:element?.enabled===true,selected:typeof element?.selected==='boolean'?element.selected:null,checkedValue:typeof element?.checkedValue==='boolean'?element.checkedValue:null,expanded:typeof element?.expanded==='boolean'?element.expanded:null,boundsNorm:Array.isArray(element?.boundsNorm)&&element.boundsNorm.length===4?element.boundsNorm:null})) : [];
- try{command=await guideStream({...(input?.next&&lastRecording?{recordingId:lastRecording}:{}),question,history:conversation.slice(-8),...(lastStepId?{currentStepId:lastStepId}:{}),afterSeq:input?.next?lastSeq:0,visibleNames:snapshot.visibleNames||[],visibleElements,activeProcess:context?.process||''},typeof input?.requestId==='string'?input.requestId.slice(0,80):'',requestAbort.signal);}
- catch(error){if(requestAbort.signal.aborted||requestVersion!==guideVersion)throw new Error('Pertanyaan dibatalkan.');throw error;}
- if(requestVersion!==guideVersion||requestAbort.signal.aborted){throw new Error('Pertanyaan dibatalkan.');}
+ let afterSeq=input?.next?lastSeq:0;
+ for(let skip=0;skip<6;skip++){
+  try{command=await guideStream({...(input?.next&&lastRecording?{recordingId:lastRecording}:{}),question:skip===0?question:'',history:conversation.slice(-8),...(lastStepId?{currentStepId:lastStepId}:{}),afterSeq,visibleNames:snapshot.visibleNames||[],visibleElements,activeProcess:context?.process||''},skip===0&&typeof input?.requestId==='string'?input.requestId.slice(0,80):'',requestAbort.signal);}
+  catch(error){if(requestAbort.signal.aborted||requestVersion!==guideVersion)throw new Error('Pertanyaan dibatalkan.');throw error;}
+  if(requestVersion!==guideVersion||requestAbort.signal.aborted){throw new Error('Pertanyaan dibatalkan.');}
+  if(!input?.next||command.done||!command.step||!isMeaninglessCoarseClick(command.step,inferActivatedTarget(command.step)))break;
+  afterSeq=command.step.seq;lastSeq=command.step.seq;lastRecording=command.step.recordingId;lastStepId=command.step.stepId;
+ }
  if(guideAbort===requestAbort)guideAbort=undefined;
  if(question&&command.explanation){conversation.push({role:'user',content:question},{role:'assistant',content:command.explanation});conversation=conversation.slice(-8);}
  hideGuide();if(command.answerMode==='explain'||command.answerMode==='clarify')return {message:command.explanation,source:command.source,resolved:false,answerMode:command.answerMode};if(command.done)return {done:true,message:'Kamu sudah sampai di akhir rekaman.'};
@@ -269,7 +278,8 @@ async function guide(input:any){
    lastSeq=command.step.seq;lastRecording=command.step.recordingId;lastStepId=command.step.stepId;
  }
  await api('/v1/ack',{cmdId:command.cmdId,stepId:command.step.stepId,resolved:Boolean(resolution.resolved),strategy:resolution.strategy||null});
- return {message:command.explanation||command.say,instruction:command.say,resolved:Boolean(resolution.resolved),reason:resolution.reason||'',event:command.step.event,shortcut:[...(command.step.modifiers||[]),command.step.key||''].filter(Boolean).join(' + '),source:command.source,seq:command.step.seq,total:command.total};
+ const clearSay=buildStepInstruction(command.step,inferred,command.say);
+ return {message:command.explanation||clearSay,instruction:clearSay,resolved:Boolean(resolution.resolved),reason:resolution.reason||'',event:command.step.event,shortcut:[...(command.step.modifiers||[]),command.step.key||''].filter(Boolean).join(' + '),source:command.source,seq:command.step.seq,total:command.total};
 }
 app.whenReady().then(async()=>{
  storage=localCrypto(app.getPath('userData'),nativePath());
