@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('lighthouse',{
  state:call('lab:state'),checkUpdate:call('lab:check-update'),installUpdate:call('lab:install-update'),openUpdate:call('lab:open-update'),group:call('lab:group'),create:call('lab:create'),join:call('lab:join'),leave:call('lab:leave'),close:call('lab:close'),settings:call('lab:settings'),copy:call('lab:copy'),
  record:call('lab:record'),pause:call('lab:pause'),resume:call('lab:resume'),stop:call('lab:stop'),setDisplay:call('lab:set-display'),guide:call('lab:guide'),expandChat:call('lab:chat-size'),openChat:call('lab:open-chat'),hideChat:call('lab:hide-chat'),showPanel:call('lab:show-panel'),hidePanel:call('lab:hide-panel'),quit:call('lab:quit'),
  onPlacement:(fn:(s:unknown)=>void)=>ipcRenderer.on('chat:placement',(_e,s)=>fn(s)),
+ onMarker:(fn:(s:unknown)=>void)=>ipcRenderer.on('marker:drag',(_e,s)=>fn(s)),
  onTarget:(fn:(s:unknown)=>void)=>ipcRenderer.on('chat:target',(_e,s)=>fn(s)),
  onScroll:(fn:(s:unknown)=>void)=>ipcRenderer.on('chat:scroll',(_e,s)=>fn(s)),
  onDelta:(fn:(s:unknown)=>void)=>ipcRenderer.on('chat:delta',(_e,s)=>fn(s)),
