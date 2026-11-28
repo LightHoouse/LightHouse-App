@@ -4,6 +4,7 @@ import {portableSchema,mergeEvent} from './portable.js';
 import {app,dialog,shell,BrowserWindow,ipcMain,screen,safeStorage,globalShortcut,Tray,Menu,nativeImage,clipboard} from 'electron';
 import {localCrypto} from './local-crypto.js';
 import {verifyOutcome} from './outcome.js';
+import {inferActivatedTarget,matchStudentElement} from './target-match.js';
 import {RecorderStore} from './recorder-store.js';
 import {placeChat} from './chat-placement.js';
 import {fileURLToPath} from 'node:url';
@@ -192,11 +193,13 @@ async function observeOutcome(target:WindowInfo,command:any,interaction='target-
  }
  await api('/v1/ack',{cmdId:command.cmdId,stepId:command.step.stepId,resolved:true,strategy:null,interaction,outcome});
 }
-function watchTarget(target:WindowInfo,locator:unknown,action:string,command:any):Promise<void>{
- const child=spawn(nativePath(),['watch',target.handle,Buffer.from(JSON.stringify(locator)).toString('base64'),action,Buffer.from(JSON.stringify({...command.step.motion,pointNorm:command.step.pointNorm||null,bboxNorm:command.step.capture?.details?.bboxNorm||null,direction:command.step.direction||'',button:command.step.button||'left',modifiers:command.step.modifiers||[],key:command.step.key||''})).toString('base64')],{windowsHide:true,stdio:['ignore','pipe','pipe']});guideWatcher=child;guideStatus='watching';
+function watchTarget(target:WindowInfo,locator:unknown,action:string,command:any,overrides?:{pointNorm?:number[]|null;bboxNorm?:number[]|null}):Promise<void>{
+ const effPointNorm=overrides&&'pointNorm' in overrides?overrides.pointNorm:(command.step.pointNorm||null);
+ const effBboxNorm=overrides&&'bboxNorm' in overrides?overrides.bboxNorm:(command.step.capture?.details?.bboxNorm||null);
+ const child=spawn(nativePath(),['watch',target.handle,Buffer.from(JSON.stringify(locator)).toString('base64'),action,Buffer.from(JSON.stringify({...command.step.motion,pointNorm:effPointNorm,bboxNorm:effBboxNorm,direction:command.step.direction||'',button:command.step.button||'left',modifiers:command.step.modifiers||[],key:command.step.key||''})).toString('base64')],{windowsHide:true,stdio:['ignore','pipe','pipe']});guideWatcher=child;guideStatus='watching';
  return new Promise((resolve,reject)=>{
   let ready=false;const timer=setTimeout(()=>{if(!ready){child.kill();reject(new Error('Mouse helper belum siap. Coba lagi.'));}},5000);
-  createInterface({input:child.stdout!}).on('line',line=>{try{if(guideWatcher!==child)return;const event=JSON.parse(line.replace(/^\uFEFF/,''));if(event.kind==='ready'){ready=true;clearTimeout(timer);resolve();return;}if(event.kind==='target-position'){const b=event.bounds;if([b.x,b.y,b.width,b.height].every(Number.isFinite)&&b.width>0&&b.height>0){const r=screen.screenToDipRect(null,{x:Math.round(b.x),y:Math.round(b.y),width:Math.round(b.width),height:Math.round(b.height)});guidePoint={x:r.x+r.width/2-16,y:r.y+r.height/2-16};setGesture(r,command.step);}}else if(event.kind==='target-clicked'||event.kind==='gesture-completed'||event.kind==='target-lost'||event.kind==='error'){hideGuide();guideStatus=event.kind;if(event.kind==='target-clicked'||event.kind==='gesture-completed')void observeOutcome(target,command,event.kind).catch(()=>{});chat.webContents.send('chat:target',{status:event.kind==='target-clicked'?'clicked':event.kind==='gesture-completed'?'gesture':'lost'});}}catch{}});
+  createInterface({input:child.stdout!}).on('line',line=>{try{if(guideWatcher!==child)return;const event=JSON.parse(line.replace(/^\uFEFF/,''));if(event.kind==='ready'){ready=true;clearTimeout(timer);resolve();return;}if(event.kind==='target-position'){const b=event.bounds;if([b.x,b.y,b.width,b.height].every(Number.isFinite)&&b.width>0&&b.height>0){const r=screen.screenToDipRect(null,{x:Math.round(b.x),y:Math.round(b.y),width:Math.round(b.width),height:Math.round(b.height)});guidePoint=Array.isArray(effPointNorm)&&effPointNorm.length===2?{x:r.x+r.width*effPointNorm[0]-11,y:r.y+r.height*effPointNorm[1]-7}:{x:r.x+r.width/2-11,y:r.y+r.height/2-7};setGesture(r,command.step);}}else if(event.kind==='target-clicked'||event.kind==='gesture-completed'||event.kind==='target-lost'||event.kind==='error'){hideGuide();guideStatus=event.kind;if(event.kind==='target-clicked'||event.kind==='gesture-completed')void observeOutcome(target,command,event.kind).catch(()=>{});chat.webContents.send('chat:target',{status:event.kind==='target-clicked'?'clicked':event.kind==='gesture-completed'?'gesture':'lost'});}}catch{}});
   child.on('error',()=>{clearTimeout(timer);if(!ready)reject(new Error('Mouse helper tidak tersedia.'));if(guideWatcher===child){hideGuide();guideStatus='watch-error';}});child.on('exit',(code)=>{clearTimeout(timer);if(!ready)reject(new Error('Mouse helper gagal dimulai.'));if(guideWatcher===child){hideGuide();guideStatus='watch-exit-'+code;}});
  });
 }
@@ -225,17 +228,42 @@ async function guide(input:any){
  hideGuide();if(command.answerMode==='explain'||command.answerMode==='clarify')return {message:command.explanation,source:command.source,resolved:false,answerMode:command.answerMode};if(command.done)return {done:true,message:'Kamu sudah sampai di akhir rekaman.'};
  const windows:WindowInfo[]=await native(['windows']);const matches=windows.filter(w=>sameApp(command.step.window.process,w.process));
  const titleHint=(command.step.window.title||'').split(/[-|—]/)[0].trim().toLowerCase();const titleMatch=titleHint?matches.filter(w=>w.title.toLowerCase().includes(titleHint)):[];const target=context&&sameApp(command.step.window.process,context.process)?context:titleMatch.length===1?titleMatch[0]:matches.length===1?matches[0]:undefined;
- let resolution=target?await native(['resolve',target.handle,Buffer.from(JSON.stringify(command.step.target)).toString('base64')]):{resolved:false,reason:matches.length>1?'Ada beberapa jendela aplikasi. Buka jendela yang kamu pakai, lalu tekan Alt+L lagi.':`Buka ${command.step.window.process} dulu, lalu tekan Alt+L lagi.`};
- const bbox=command.step.capture?.details?.bboxNorm;
+ let effectiveTarget=command.step.target;
+ let effectivePointNorm:number[]|null=Array.isArray(command.step.pointNorm)&&command.step.pointNorm.length===2?command.step.pointNorm:null;
+ let effectiveBboxNorm:number[]|null=command.step.capture?.details?.bboxNorm||null;
+ const targetSnapshot=target?(target.handle===context?.handle?snapshot:await native(['snapshot',target.handle]).catch(()=>({visibleNames:[],elements:[]}))):{visibleNames:[],elements:[]};
+ const inferred=target?inferActivatedTarget(command.step):null;
+ let resolution:any=target?await native(['resolve',target.handle,Buffer.from(JSON.stringify(inferred||command.step.target)).toString('base64')]):{resolved:false,reason:matches.length>1?'Ada beberapa jendela aplikasi. Buka jendela yang kamu pakai, lalu tekan Alt+L lagi.':`Buka ${command.step.window.process} dulu, lalu tekan Alt+L lagi.`};
+ if(target&&inferred){
+  if(resolution.resolved){
+   effectiveTarget=inferred;effectivePointNorm=null;effectiveBboxNorm=null;
+  }else{
+   const fromSnap=matchStudentElement(inferred,(targetSnapshot as any).elements,resolution.windowBounds);
+   if(fromSnap){
+    effectiveTarget=inferred;effectivePointNorm=null;effectiveBboxNorm=fromSnap.bboxNorm;
+    resolution={resolved:true,strategy:fromSnap.strategy,bounds:fromSnap.bounds,windowBounds:resolution.windowBounds};
+   }else{
+    resolution=await native(['resolve',target.handle,Buffer.from(JSON.stringify(command.step.target)).toString('base64')]);
+   }
+  }
+ }
+ if(target&&!resolution.resolved){
+  const fromSnap=matchStudentElement(command.step.target,(targetSnapshot as any).elements,resolution.windowBounds);
+  if(fromSnap){
+   effectiveBboxNorm=fromSnap.bboxNorm;
+   resolution={resolved:true,strategy:fromSnap.strategy,bounds:fromSnap.bounds,windowBounds:resolution.windowBounds};
+  }
+ }
+ const bbox=effectiveBboxNorm;
  const useBbox=Array.isArray(bbox)&&bbox.length===4&&bbox.every((v:unknown)=>typeof v==='number'&&Number.isFinite(v))&&resolution.windowBounds&&resolution.windowBounds.width>0&&resolution.windowBounds.height>0&&((!resolution.resolved)||(resolution.strategy==='document-viewport'&&command.step.event!=='dragDrop'&&command.step.event!=='scroll'&&(bbox[2]<0.85||bbox[3]<0.85)));
  if(useBbox){const wb=resolution.windowBounds;resolution={resolved:true,strategy:'window-bbox',bounds:{x:wb.x+bbox[0]*wb.width,y:wb.y+bbox[1]*wb.height,width:Math.max(24,bbox[2]*wb.width),height:Math.max(24,bbox[3]*wb.height)}};}
- if(resolution.resolved){const b=resolution.bounds;if(![b.x,b.y,b.width,b.height].every(Number.isFinite)||b.width<=0||b.height<=0)throw new Error('Elemen belum bisa ditunjuk.');if(target&&context?.handle!==target.handle){try{await native(['bring-front',target.handle]);}catch{}if(chat&&!chat.isDestroyed()&&chat.isVisible()){chat.setAlwaysOnTop(true,'screen-saver');chat.moveTop();}}const r=screen.screenToDipRect(null,{x:Math.round(b.x),y:Math.round(b.y),width:Math.round(b.width),height:Math.round(b.height)});const pointNorm=Array.isArray(command.step.pointNorm)&&command.step.pointNorm.length===2?command.step.pointNorm:null;guidePoint=pointNorm?{x:r.x+r.width*pointNorm[0]-22,y:r.y+r.height*pointNorm[1]-22}:{x:r.x+r.width/2-22,y:r.y+r.height/2-22};setGesture(r,command.step);buddy.setAlwaysOnTop(true,'screen-saver');
+ if(resolution.resolved){const b=resolution.bounds;if(![b.x,b.y,b.width,b.height].every(Number.isFinite)||b.width<=0||b.height<=0)throw new Error('Elemen belum bisa ditunjuk.');if(target&&context?.handle!==target.handle){try{await native(['bring-front',target.handle]);}catch{}if(chat&&!chat.isDestroyed()&&chat.isVisible()){chat.setAlwaysOnTop(true,'screen-saver');chat.moveTop();}}const r=screen.screenToDipRect(null,{x:Math.round(b.x),y:Math.round(b.y),width:Math.round(b.width),height:Math.round(b.height)});guidePoint=effectivePointNorm?{x:r.x+r.width*effectivePointNorm[0]-11,y:r.y+r.height*effectivePointNorm[1]-7}:{x:r.x+r.width/2-11,y:r.y+r.height/2-7};setGesture(r,command.step);buddy.setAlwaysOnTop(true,'screen-saver');
    // Do not expose the guide until the native hook has installed its
    // low-level listener. The promise resolves on the native `ready` event,
    // while the child continues watching in the background until the gesture
    // completes or hideGuide() cancels it. This removes the race where a fast
    // wheel event arrived during the old 150 ms readiness window.
-   const watcher=watchTarget(target!,command.step.target,command.step.event,command);
+   const watcher=watchTarget(target!,effectiveTarget,command.step.event,command,{pointNorm:effectivePointNorm,bboxNorm:effectiveBboxNorm});
    setChatPassThrough(true);
    await watcher;
    lastSeq=command.step.seq;lastRecording=command.step.recordingId;lastStepId=command.step.stepId;

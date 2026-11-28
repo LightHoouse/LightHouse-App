@@ -236,12 +236,26 @@ class Bridge {
           }
           if(message==0x20A){var container=element;while(container!=null&&InWindow(container)){object pattern;if(container.TryGetCurrentPattern(ScrollPattern.Pattern,out pattern)){element=container;break;}container=TreeWalker.ControlViewWalker.GetParent(container);}}
           double[] pointNorm=null;
-          bool identified=!drag&&message!=0x20A&&element!=null;
-          if(identified){try{var c=element.Current;identified=c.AutomationId!=""||c.Name!=""||c.ControlType!=ControlType.Window;}catch{identified=false;}}
-          if(!drag&&message!=0x20A&&!identified){
-            var rootBounds=AutomationElement.FromHandle(Window).Current.BoundingRectangle;
-            if(rootBounds.Width>0&&rootBounds.Height>0)pointNorm=new double[]{Math.Max(0,Math.Min(1,(p.x-rootBounds.X)/rootBounds.Width)),Math.Max(0,Math.Min(1,(p.y-rootBounds.Y)/rootBounds.Height))};
-            element=AutomationElement.FromHandle(Window);
+          bool coarse=false;
+          if(!drag&&message!=0x20A){
+            if(element==null)coarse=true;
+            else{
+              try{
+                var c=element.Current;
+                var eb=c.BoundingRectangle;
+                var rb=AutomationElement.FromHandle(Window).Current.BoundingRectangle;
+                bool huge=rb.Width>0&&rb.Height>0&&eb.Width*eb.Height>0.5*rb.Width*rb.Height;
+                coarse=c.ControlType==ControlType.Window||c.ControlType==ControlType.Document||huge||(c.AutomationId==""&&c.Name=="");
+              }catch{coarse=true;}
+            }
+            if(coarse){
+              var targetEl=element!=null&&InWindow(element)?element:AutomationElement.FromHandle(Window);
+              try{
+                var tb=targetEl.Current.BoundingRectangle;
+                if(tb.Width>0&&tb.Height>0)pointNorm=new double[]{Math.Max(0,Math.Min(1,(p.x-tb.X)/tb.Width)),Math.Max(0,Math.Min(1,(p.y-tb.Y)/tb.Height))};
+              }catch{}
+              if(element==null||!InWindow(element))element=AutomationElement.FromHandle(Window);
+            }
           }
           Emit(drag?"dragDrop":item.Item1==0x20A?"scroll":item.Item1==0x204?"rightClick":"click",element,item.Item1==0x20A?((short)(item.Item2.mouseData>>16)>0?"up":"down"):null,motion,item.Item1==0x20A?(short)(item.Item2.mouseData>>16):0,null,null,item.Item1==0x207?"middle":item.Item1==0x204?"right":"left",pointNorm);
         }
@@ -302,6 +316,19 @@ class Bridge {
     if(ids.Count==1){found=ids[0];strategy="automationId";}
     else if(ids.Count==0 && names.Count==1){found=names[0];strategy="role-name";}
     else if(ids.Count==0 && names.Count==0 && anyTypeNames.Count==1){found=anyTypeNames[0];strategy="name-fallback";}
+    else if(ids.Count==0 && anyTypeNames.Count>1){
+      AutomationElement bestNamed=null;double bestArea=Double.MaxValue;
+      foreach(var cand in anyTypeNames){
+        try{
+          var cc=cand.Current;var cb=cc.BoundingRectangle;double ca=cb.Width*cb.Height;
+          if(!cc.IsEnabled||cb.Width<=0||cb.Height<=0)continue;
+          bool interactive=cc.ControlType==ControlType.Button||cc.ControlType==ControlType.ListItem||cc.ControlType==ControlType.CheckBox||cc.ControlType==ControlType.RadioButton||cc.ControlType==ControlType.MenuItem||cc.ControlType==ControlType.TabItem||cc.ControlType==ControlType.SplitButton;
+          double score=interactive?ca:ca+1e9;
+          if(score<bestArea){bestNamed=cand;bestArea=score;}
+        }catch{}
+      }
+      if(bestNamed!=null){found=bestNamed;strategy="name-best";}
+    }
     else if(ids.Count==0 && bestDoc!=null && (t["controlType"]=="Group" || t["controlType"]=="WebArea" || t["controlType"]=="Document")){found=bestDoc;strategy="document-viewport";}
     return found;
   }
@@ -356,10 +383,13 @@ class Bridge {
           }
           else if(action!="scroll"&&action!="dragDrop"&&action!="keypress"&&item.Item1==(action=="rightClick"?0x204:0x201)){
             var expected=bounds.Location+new System.Windows.Vector(bounds.Width/2,bounds.Height/2);
-            if(gesture!=null&&gesture.ContainsKey("pointNorm")){
-              var point=(System.Collections.ArrayList)gesture["pointNorm"];if(point.Count>=2)expected=new System.Windows.Point(bounds.X+Convert.ToDouble(point[0])*bounds.Width,bounds.Y+Convert.ToDouble(point[1])*bounds.Height);
+            var point=gesture!=null&&gesture.ContainsKey("pointNorm")?gesture["pointNorm"] as System.Collections.ArrayList:null;
+            if(point!=null&&point.Count>=2){
+              expected=new System.Windows.Point(bounds.X+Convert.ToDouble(point[0])*bounds.Width,bounds.Y+Convert.ToDouble(point[1])*bounds.Height);
+              completed=Math.Abs(p.x-expected.X)<=28&&Math.Abs(p.y-expected.Y)<=28;
+            }else{
+              completed=bounds.Contains(p.x,p.y)||(Math.Abs(p.x-expected.X)<=28&&Math.Abs(p.y-expected.Y)<=28);
             }
-            completed=Math.Abs(p.x-expected.X)<=28&&Math.Abs(p.y-expected.Y)<=28;
           }
           if(completed){Write(new {kind=action=="scroll"||action=="dragDrop"||action=="keypress"?"gesture-completed":"target-clicked"});Application.ExitThread();return;}
         }
