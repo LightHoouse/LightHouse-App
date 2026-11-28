@@ -9,12 +9,16 @@ function scrollBottom() {
   if (!box) return;
   box.scrollTop = box.scrollHeight;
 }
+function setGuiding(active) {
+  document.body.classList.toggle('guiding', Boolean(active));
+}
 function fit() {
   measure.font = getComputedStyle($('question')).font;
   const width = Math.ceil(Math.min(260, Math.max(36, measure.measureText($('question').value || $('question').placeholder).width + 22)));
   document.documentElement.style.setProperty('--pill-width', width + 'px');
   const contentHeight = [...$('messages').children].reduce((sum, el) => sum + el.getBoundingClientRect().height + 12, 0);
-  return Promise.resolve(api.expandChat({expanded: !document.body.classList.contains('compact'), width, height: contentHeight + 105})).then(() => {
+  const extraHeight = document.body.classList.contains('guiding') ? 66 : 105;
+  return Promise.resolve(api.expandChat({expanded: !document.body.classList.contains('compact'), width, height: contentHeight + extraHeight})).then(() => {
     scrollBottom();
     requestAnimationFrame(scrollBottom);
     setTimeout(scrollBottom, 60);
@@ -34,19 +38,24 @@ async function advanceStep() {
   try {
     const guided = await api.guide({next: true});
     if (guided && guided.done) {
+      setGuiding(false);
       message('Selesai! Semua langkah dari asisten sudah diikuti.', 'assistant');
-      setTimeout(() => { if (!busy) void api.hideChat(); }, 1800);
     } else if (guided && guided.resolved) {
+      setGuiding(true);
       const row = message(guided.instruction || guided.message || 'Ikuti kursor biru untuk langkah berikutnya.', 'assistant');
       const label = document.createElement('span'); label.className = 'target-found'; label.textContent = targetHint(guided); row.append(label);
     } else if (guided && guided.reason) {
+      setGuiding(false);
       const row = message(guided.instruction || guided.message || 'Lanjutkan langkah berikutnya.', 'assistant');
       const note = document.createElement('div'); note.className = 'response-note'; note.textContent = guided.reason; row.append(note);
+    } else {
+      setGuiding(false);
     }
-  } catch {}
+  } catch { setGuiding(false); }
   finally {
     busy = false; $('send').disabled = false;
-    void fit();
+    await fit();
+    if (!document.body.classList.contains('guiding')) $('question').focus();
   }
 }
 async function ask() {
@@ -71,12 +80,14 @@ async function ask() {
       } catch {}
     }
     pending.dataset.source = result.source || ''; pending.dataset.resolved = String(resolved);
+    setGuiding(resolved);
   } catch (error) {
+    setGuiding(false);
     pending.removeAttribute('aria-label');pending.classList.remove('pending'); pending.classList.add('failed');
     pending.textContent = error.message.replace(/^Error invoking remote method '[^']+': Error: /, '');
   } finally {
     pending.dataset.streaming='false'; activeRequest=undefined; busy=false; $('send').disabled=false;
-    void fit(); pending.scrollIntoView({block:'end'}); $('question').focus();
+    void fit(); scrollBottom(); if (!document.body.classList.contains('guiding')) $('question').focus();
   }
 }
 api.onDelta(event => {
@@ -109,10 +120,10 @@ api.onScroll(event=>{
   box.scrollBy({top:direction==='up'?-140:140,behavior:'smooth'});
   void fit();
 });
-api.onChatOpen(state=>{document.body.classList.toggle('compact',$('messages').children.length===0);$('context').textContent=state.context;void fit();$('question').focus();setTimeout(()=>$('question').focus(),60);});
-window.addEventListener('focus',()=>{$('question').focus();});
+api.onChatOpen(state=>{setGuiding(false);document.body.classList.toggle('compact',$('messages').children.length===0);$('context').textContent=state.context;void fit();$('question').focus();setTimeout(()=>$('question').focus(),60);});
+window.addEventListener('focus',()=>{if(!document.body.classList.contains('guiding'))$('question').focus();});
 document.fonts.ready.then(fit);
 
-api.onTarget(event=>{const label=[...document.querySelectorAll('.target-found')].at(-1);if(label)label.textContent=event.status==='clicked'?'Target sudah diklik':event.status==='gesture'?'Gerakan sudah teramati':'Target berubah. Tanya lagi untuk menunjuk ulang.';scrollBottom();if(event.status==='clicked'||event.status==='gesture'){clearAutoNext();autoNextTimer=setTimeout(()=>{void advanceStep();},180);}});
+api.onTarget(event=>{const label=[...document.querySelectorAll('.target-found')].at(-1);if(label)label.textContent=event.status==='clicked'?'Target sudah diklik':event.status==='gesture'?'Gerakan sudah teramati':'Target berubah. Tanya lagi untuk menunjuk ulang.';scrollBottom();if(event.status==='clicked'||event.status==='gesture'){clearAutoNext();autoNextTimer=setTimeout(()=>{void advanceStep();},180);}else{setGuiding(false);void fit();}});
 
 api.onPlacement(position=>{document.body.classList.toggle('above',position.above);document.body.classList.toggle('left',position.left);});

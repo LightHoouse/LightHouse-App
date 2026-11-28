@@ -243,7 +243,7 @@ async function guide(input:any){
  const usePreloaded=Boolean(input?.next&&cachedPlan&&cachedPlan.recordingId===lastRecording);
  if(usePreloaded){
   const nextIdx=cachedPlan!.index+1;
-  if(nextIdx>=cachedPlan!.steps.length){cachedPlan!.index=nextIdx;return {done:true,message:'Kamu sudah sampai di akhir rekaman.'};}
+  if(nextIdx>=cachedPlan!.steps.length){cachedPlan!.index=nextIdx;chatAnchor=screen.getCursorScreenPoint();if(chat&&!chat.isDestroyed()&&chat.isVisible())sizeChat(chatSize.expanded,chatSize.width,chatSize.height);return {done:true,message:'Kamu sudah sampai di akhir rekaman.'};}
   const nextStep=cachedPlan!.steps[nextIdx];
   cachedPlan!.index=nextIdx;
   command={cmdId:randomUUID(),source:'recording',explanation:'',mode:'guide',step:nextStep,say:'',total:cachedPlan!.steps.length};
@@ -263,7 +263,7 @@ async function guide(input:any){
  }
  if(guideAbort===requestAbort)guideAbort=undefined;
  if(question&&command.explanation){conversation.push({role:'user',content:question},{role:'assistant',content:command.explanation});conversation=conversation.slice(-8);}
- hideGuide();if(command.answerMode==='explain'||command.answerMode==='clarify')return {message:command.explanation,source:command.source,resolved:false,answerMode:command.answerMode};if(command.done)return {done:true,message:'Kamu sudah sampai di akhir rekaman.'};
+ hideGuide();if(command.answerMode==='explain'||command.answerMode==='clarify')return {message:command.explanation,source:command.source,resolved:false,answerMode:command.answerMode};if(command.done){chatAnchor=screen.getCursorScreenPoint();if(chat&&!chat.isDestroyed()&&chat.isVisible())sizeChat(chatSize.expanded,chatSize.width,chatSize.height);return {done:true,message:'Kamu sudah sampai di akhir rekaman.'};}
  if(!usePreloaded&&command.step?.recordingId){preloadRecordingPlan(command.step.recordingId,context?.process||command.step.window?.process||'',command.step);}
  let target:WindowInfo|undefined=context&&sameApp(command.step.window.process,context.process)?context:undefined;
  let matches:WindowInfo[]=[];

@@ -25,10 +25,12 @@ export function dockChatAway(area:Rect,requested:{width:number;height:number},av
   {x:area.x+margin,y:area.y+margin,above:false,left:false,bias:0},
  ];
  let best=candidates[0],bestOverlap=Infinity,bestScore=-Infinity;
- for(const c of candidates){
+ for(let i=0;i<candidates.length;i++){
+  const c=candidates[i];
   const ox=Math.max(0,Math.min(c.x+width,ax2)-Math.max(c.x,ax1));
   const oy=Math.max(0,Math.min(c.y+height,ay2)-Math.max(c.y,ay1));
   const overlap=ox*oy;
+  if(i===0&&overlap===0){best=c;break;}
   const dist=Math.hypot(c.x+width/2-acx,c.y+height/2-acy)+c.bias;
   if(overlap<bestOverlap||(overlap===bestOverlap&&dist>bestScore)){best=c;bestOverlap=overlap;bestScore=dist;}
  }
