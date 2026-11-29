@@ -167,5 +167,33 @@ test('friendlyAppName, buildLaunchGuidance, and browserPageMismatch handle unope
   );
 });
 
+test('inferActivatedTarget rejects distant sidebar side-effects and normalizeStepFlow coalesces repeated scrolls', () => {
+  const figmaClick = {
+    event: 'click',
+    pointNorm: [0.55, 0.50],
+    target: { automationId: 'react-page', name: '', controlType: 'Group' },
+    capture: {
+      details: { bboxNorm: [0, 0, 1, 1] },
+      preState: { elements: [] },
+      postState: {
+        elements: [
+          { automationId: '', role: 'CheckBox', name: 'Toggle visibility', checkedValue: true, boundsNorm: [0.05, 0.25, 0.02, 0.02] },
+          { automationId: '', role: 'ListItem', name: 'Hi', selected: true, boundsNorm: [0.05, 0.25, 0.1, 0.03] },
+        ],
+      },
+    },
+  };
+  assert.equal(inferActivatedTarget(figmaClick), null);
+
+  const scrolls = [
+    { seq: 1, event: 'scroll', direction: 'down', window: { process: 'Figma' }, target: { automationId: 'RootWebArea', name: '', controlType: 'Document' } },
+    { seq: 2, event: 'scroll', direction: 'down', window: { process: 'Figma' }, target: { automationId: 'RootWebArea', name: '', controlType: 'Document' } },
+    { seq: 3, event: 'scroll', direction: 'up', window: { process: 'Figma' }, target: { automationId: 'RootWebArea', name: '', controlType: 'Document' } },
+    { seq: 4, event: 'scroll', direction: 'up', window: { process: 'Figma' }, target: { automationId: 'RootWebArea', name: '', controlType: 'Document' } },
+  ];
+  const plan = normalizeStepFlow(scrolls, 'Figma');
+  assert.deepEqual(plan.map(s => s.direction), ['down', 'up']);
+});
+
 
 

@@ -57,6 +57,7 @@ export function inferActivatedTarget(step: any): TargetSpec | null {
   const preMap = new Map<string, SnapshotElement>();
   for (const el of pre) preMap.set(elementKey(el), el);
 
+  const clickPt: number[] | null = Array.isArray(step?.pointNorm) && step.pointNorm.length === 2 && step.pointNorm.every((v: unknown) => typeof v === 'number' && Number.isFinite(v)) ? step.pointNorm : null;
   const candidates: Array<{ score: number; target: TargetSpec }> = [];
   for (const el of post) {
     const name = String(el?.name || '').trim();
@@ -68,6 +69,15 @@ export function inferActivatedTarget(step: any): TargetSpec | null {
     const becameChecked = el.checkedValue === true && prev?.checkedValue !== true;
     const becameExpanded = el.expanded === true && prev?.expanded !== true;
     if (!becameSelected && !becameChecked && !becameExpanded) continue;
+    // Skip newly-rendered checkboxes (e.g. layer "Toggle visibility") that did not exist before the click.
+    if (!prev && becameChecked && role === 'CheckBox') continue;
+    // When we have the exact click point and element bounds, reject distant side-effects (e.g. sidebar layers).
+    if (clickPt && Array.isArray(el.boundsNorm) && el.boundsNorm.length === 4) {
+      const [nx, ny, nw, nh] = el.boundsNorm;
+      const dx = Math.max(nx - clickPt[0], 0, clickPt[0] - (nx + nw));
+      const dy = Math.max(ny - clickPt[1], 0, clickPt[1] - (ny + nh));
+      if (Math.hypot(dx, dy) > 0.15) continue;
+    }
     let score = becameSelected || becameChecked ? 100 : 50;
     if (INTERACTIVE_ROLES.has(role)) score += 20;
     if (name) score += 10;
@@ -302,6 +312,13 @@ export function normalizeStepFlow(rawSteps: any[], activeProcess = ''): any[] {
       planned.push({ ...step, _forcedTarget: inferred, _forcedTool: inferred.name });
       lastSelectedTool = inferred.name;
       continue;
+    }
+
+    if (step.event === 'scroll') {
+      const prev = planned[planned.length - 1];
+      if (prev && prev.event === 'scroll' && (prev.direction || '') === (step.direction || '') && String(prev.window?.process || '').toLowerCase() === String(step.window?.process || '').toLowerCase()) {
+        continue;
+      }
     }
 
     planned.push(step);

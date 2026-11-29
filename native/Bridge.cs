@@ -66,10 +66,26 @@ class Bridge {
   static volatile bool StopRequested;
   static Dictionary<long,Dictionary<string,object>> Prior=new Dictionary<long,Dictionary<string,object>>();
   static List<Tuple<long,IntPtr,Dictionary<string,object>>> Enrich=new List<Tuple<long,IntPtr,Dictionary<string,object>>>();
+  static bool IsBrowserProcess(string proc){
+    string p=(proc??"").ToLowerInvariant();
+    return p=="chrome"||p=="msedge"||p=="brave"||p=="firefox"||p=="opera"||p=="vivaldi"||p=="arc";
+  }
+  static AutomationElement BestDocument(AutomationElement rootEl){
+    AutomationElement best=null;double bestArea=0;
+    try{
+      foreach(AutomationElement d in rootEl.FindAll(TreeScope.Descendants,new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Document))){
+        try{var dc=d.Current;if(dc.IsOffscreen)continue;var db=dc.BoundingRectangle;double da=db.Width*db.Height;if(db.Width>0&&db.Height>0&&da>bestArea){best=d;bestArea=da;}}catch{}
+      }
+    }catch{}
+    return best;
+  }
   static Dictionary<string,object> State(IntPtr h){
     var names=new List<string>();var elements=new List<object>();
-    var root=AutomationElement.FromHandle(h).Current.BoundingRectangle;
-    foreach(AutomationElement e in AutomationElement.FromHandle(h).FindAll(TreeScope.Descendants,Condition.TrueCondition)){
+    var rootEl=AutomationElement.FromHandle(h);
+    var root=rootEl.Current.BoundingRectangle;
+    var scopeEl=rootEl;
+    try{if(IsBrowserProcess(ProcessName(h))){var doc=BestDocument(rootEl);if(doc!=null)scopeEl=doc;}}catch{}
+    foreach(AutomationElement e in scopeEl.FindAll(TreeScope.Descendants,Condition.TrueCondition)){
       try{var c=e.Current;if(c.IsOffscreen||c.IsPassword||c.ControlType==ControlType.Edit||c.ControlType==ControlType.Document)continue;
         string name=c.Name??"";if(name.Length>300)continue;if(name!=""&&!names.Contains(name))names.Add(name);
         var b=c.BoundingRectangle;object bounds=null;if(root.Width>0&&root.Height>0&&b.Width>0&&b.Height>0)bounds=new double[]{Math.Max(0,Math.Min(1,(b.X-root.X)/root.Width)),Math.Max(0,Math.Min(1,(b.Y-root.Y)/root.Height)),Math.Max(0,Math.Min(1,b.Width/root.Width)),Math.Max(0,Math.Min(1,b.Height/root.Height))};
@@ -91,7 +107,9 @@ class Bridge {
     return new {className=c.ClassName??"",ancestors=ancestors,supportedPatterns=patterns,enabled=c.IsEnabled,bboxNorm=new double[]{root.Width>0?(r.X-root.X)/root.Width:0,root.Height>0?(r.Y-root.Y)/root.Height:0,root.Width>0?r.Width/root.Width:0,root.Height>0?r.Height/root.Height:0},appVersion=version};
   }
 
-  static long LastClick,LastTyped;
+  static long LastClick,LastTyped,LastScroll;
+  static IntPtr LastScrollWin=IntPtr.Zero;
+  static string LastScrollDir="";
   static string LastTarget="";
   static string Title(IntPtr h){var b=new StringBuilder(512);GetWindowText(h,b,b.Capacity);return b.ToString();}
   static string ProcessName(IntPtr h){uint p;GetWindowThreadProcessId(h,out p);return Process.GetProcessById((int)p).ProcessName;}
@@ -244,13 +262,34 @@ class Bridge {
           var finish=item.Item2.point;bool drag=false;int message=item.Item1;
           if(message==0x202||message==0x205||message==0x208){if(Pressed==null)continue;var down=Pressed;Pressed=null;if(down.Item3!=item.Item3)continue;drag=(message==0x202||message==0x208)&&(Math.Abs(finish.x-down.Item2.point.x)+Math.Abs(finish.y-down.Item2.point.y)>8||Stroke.Exists(pt=>Math.Abs(pt.x-down.Item2.point.x)+Math.Abs(pt.y-down.Item2.point.y)>8));item=down;}
           var p=item.Item2.point;if(RecordAll)Window=item.Item3;
+          if(item.Item1==0x20A){
+            string sdir=(short)(item.Item2.mouseData>>16)>0?"up":"down";
+            if(Window==LastScrollWin&&sdir==LastScrollDir&&tick-LastScroll<450)continue;
+            LastScroll=tick;LastScrollWin=Window;LastScrollDir=sdir;
+          }
           var element=AutomationElement.FromPoint(new System.Windows.Point(p.x,p.y));
-          // FromPoint may see a newly appeared overlay; resolve in the actual event window.
-          if(element==null||!InWindow(element)){
-            element=null;double area=Double.MaxValue;
+          bool needWalk=element==null||!InWindow(element);
+          if(!needWalk&&!drag&&message!=0x20A){
+            try{
+              var eb=element.Current.BoundingRectangle;
+              var rb=AutomationElement.FromHandle(Window).Current.BoundingRectangle;
+              if(rb.Width>0&&rb.Height>0&&eb.Width*eb.Height>0.5*rb.Width*rb.Height)needWalk=true;
+            }catch{needWalk=true;}
+          }
+          // FromPoint may see a newly appeared overlay or a giant wrapper (e.g. react-page); resolve the tightest element under the cursor.
+          if(needWalk){
+            AutomationElement bestNamed=null,bestAny=null;double namedArea=Double.MaxValue,anyArea=Double.MaxValue;
             foreach(AutomationElement candidate in AutomationElement.FromHandle(Window).FindAll(TreeScope.Descendants,Condition.TrueCondition)){
-              try{var c=candidate.Current;var b=c.BoundingRectangle;if(!c.IsOffscreen&&!c.IsPassword&&b.Contains(p.x,p.y)&&b.Width*b.Height<area){element=candidate;area=b.Width*b.Height;}}catch{}
+              try{
+                var c=candidate.Current;var b=c.BoundingRectangle;
+                if(c.IsOffscreen||c.IsPassword||b.Width<=0||b.Height<=0||!b.Contains(p.x,p.y))continue;
+                double candArea=b.Width*b.Height;
+                if(candArea<anyArea){bestAny=candidate;anyArea=candArea;}
+                if((c.Name??"")!=""||(c.AutomationId??"")!=""){if(candArea<namedArea){bestNamed=candidate;namedArea=candArea;}}
+              }catch{}
             }
+            if(bestNamed!=null)element=bestNamed;
+            else if(bestAny!=null&&(element==null||!InWindow(element)))element=bestAny;
           }
           object motion=null;
           // WinUI toolbar icons can be unnamed Image children of a named
