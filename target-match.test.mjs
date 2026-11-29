@@ -93,6 +93,22 @@ test('buildStepInstruction replaces coarse Paint Window wording with clear tool 
     ),
     'Tekan Control + Z.',
   );
+  assert.equal(
+    buildStepInstruction(
+      { event: 'click', target: { controlType: 'Button', name: 'Simpan' } },
+      null,
+      '',
+    ),
+    'Klik Simpan.',
+  );
+  assert.equal(
+    buildStepInstruction(
+      { event: 'scroll', direction: 'down', target: { controlType: 'Pane', name: '' } },
+      null,
+      '',
+    ),
+    'Scroll ke bawah mengikuti arah kursor biru.',
+  );
 });
 
 test('isMeaninglessCoarseClick flags stray Window clicks without pointNorm or activated tool', () => {

@@ -2,6 +2,7 @@ import {contextBridge,ipcRenderer} from 'electron';
 const call=(name:string)=>(input?:unknown)=>ipcRenderer.invoke(name,input);
 contextBridge.exposeInMainWorld('lighthouse',{
  cursor:call('lab:cursor'),setCursor:call('lab:set-cursor'),onCursor:(fn:(s:unknown)=>void)=>ipcRenderer.on('lab:cursor',(_e,s)=>fn(s)),
+ onBuddyBubble:(fn:(s:unknown)=>void)=>ipcRenderer.on('buddy:bubble',(_e,s)=>fn(s)),
  chooseImport:call('lab:choose-import'),confirmImport:call('lab:confirm-import'),onImportPreview:(fn:()=>void)=>ipcRenderer.on('lab:import-preview',fn),
  management:call('lab:management'),recordings:call('lab:recordings'),deleteRecording:call('lab:delete-recording'),previewRecording:call('lab:preview-recording'),onPanel:(fn:()=>void)=>ipcRenderer.on('lab:panel-open',fn),onManagement:(fn:()=>void)=>ipcRenderer.on('lab:management-open',fn),importRecording:call('lab:import'),openRecordings:call('lab:open-recordings'),shortcuts:call('lab:shortcuts'),onShortcuts:(fn:()=>void)=>ipcRenderer.on('lab:shortcuts',fn),
  state:call('lab:state'),checkUpdate:call('lab:check-update'),installUpdate:call('lab:install-update'),openUpdate:call('lab:open-update'),group:call('lab:group'),create:call('lab:create'),join:call('lab:join'),leave:call('lab:leave'),close:call('lab:close'),settings:call('lab:settings'),copy:call('lab:copy'),

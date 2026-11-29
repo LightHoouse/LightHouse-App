@@ -36,6 +36,11 @@ let hotkeyAt=0,chatError='';
 let shortcutHelper:ChildProcess|undefined;
 let chatAnchor={x:0,y:0};
 let guidePoint:{x:number;y:number}|undefined,guideAvoidRect:{x:number;y:number;width:number;height:number}|undefined,inGuideSession=false,guideWatcher:ChildProcess|undefined,buddyPosition:{x:number;y:number}|undefined;
+let buddyBubble:{text:string;step:number;total:number}|undefined,buddyFlip='';
+function sendBuddyBubble(flipLeft=false,flipUp=false){
+ if(!buddy||buddy.isDestroyed())return;
+ buddy.webContents.send('buddy:bubble',buddyBubble?{...buddyBubble,flipLeft,flipUp}:null);
+}
 let chatSize={expanded:false,width:116,height:180};
 let chatPlacement='',guideVersion=0,lastStepId='',guideAbort:AbortController|undefined;
 let cachedPlan:{recordingId:string;steps:any[];index:number}|undefined,preloadPromise:Promise<void>|undefined;
@@ -101,7 +106,7 @@ function startAppWaiter(command:any,mode:'app'|'page'){
  },1200);
  appWaitTimer.unref();
 }
-function hideGuide(keepSession=false){clearAppWaiter();gesturePath=undefined;guideStatus='dismissed';guidePoint=undefined;if(!keepSession){pendingResumeCommand=undefined;inGuideSession=false;guideAvoidRect=undefined;setChatPassThrough(false);}const observer=guideWatcher;guideWatcher=undefined;observer?.kill();if(marker&&!marker.isDestroyed())marker.hide();if(markerTimer)clearTimeout(markerTimer);}
+function hideGuide(keepSession=false){clearAppWaiter();gesturePath=undefined;guideStatus='dismissed';guidePoint=undefined;buddyBubble=undefined;buddyFlip='';sendBuddyBubble();if(!keepSession){pendingResumeCommand=undefined;inGuideSession=false;guideAvoidRect=undefined;setChatPassThrough(false);}const observer=guideWatcher;guideWatcher=undefined;observer?.kill();if(marker&&!marker.isDestroyed())marker.hide();if(markerTimer)clearTimeout(markerTimer);}
 function hideChat(){guideVersion++;guideAbort?.abort();if(chat&&!chat.isDestroyed())chat.hide();hideGuide();if(!quitting&&session?.role==='student'&&panel&&!panel.isDestroyed()&&!panel.isVisible()&&buddy&&!buddy.isDestroyed())buddy.showInactive();}
 function showManagement(){showPanel();panel.webContents.send('lab:management-open');}
 function showPanel(){panel.show();panel.focus();panel.webContents.send('lab:panel-open');update();}
@@ -265,6 +270,7 @@ function preloadRecordingPlan(recordingId:string,activeProcess:string,currentSte
    let idx=planned.findIndex(s=>s.stepId===currentStep?.stepId&&s.event===currentStep?.event);
    if(idx<0)idx=planned.findIndex(s=>s.seq>=Number(currentStep?.seq||0));
    cachedPlan={recordingId,steps:planned,index:idx>=0?idx:0};
+   if(buddyBubble){buddyBubble={...buddyBubble,step:cachedPlan.index+1,total:cachedPlan.steps.length};const [fl,fu]=buddyFlip.split(':');sendBuddyBubble(fl==='true',fu==='true');}
   }catch{}finally{preloadPromise=undefined;}
  })();
 }
@@ -353,7 +359,8 @@ async function guide(input:any){
  const bbox=effectiveBboxNorm;
  const useBbox=!pageCheck.mismatch&&Array.isArray(bbox)&&bbox.length===4&&bbox.every((v:unknown)=>typeof v==='number'&&Number.isFinite(v))&&resolution.windowBounds&&resolution.windowBounds.width>0&&resolution.windowBounds.height>0&&((!resolution.resolved)||(resolution.strategy==='document-viewport'&&command.step.event!=='dragDrop'&&command.step.event!=='scroll'&&(bbox[2]<0.85||bbox[3]<0.85)));
  if(useBbox){const wb=resolution.windowBounds;resolution={resolved:true,strategy:'window-bbox',bounds:{x:wb.x+bbox[0]*wb.width,y:wb.y+bbox[1]*wb.height,width:Math.max(24,bbox[2]*wb.width),height:Math.max(24,bbox[3]*wb.height)}};}
- if(resolution.resolved){inGuideSession=true;const b=resolution.bounds;if(![b.x,b.y,b.width,b.height].every(Number.isFinite)||b.width<=0||b.height<=0)throw new Error('Elemen belum bisa ditunjuk.');if(target&&context?.handle!==target.handle){try{await native(['bring-front',target.handle]);}catch{}if(chat&&!chat.isDestroyed()&&chat.isVisible()){chat.setAlwaysOnTop(true,'screen-saver');chat.moveTop();}}const r=screen.screenToDipRect(null,{x:Math.round(b.x),y:Math.round(b.y),width:Math.round(b.width),height:Math.round(b.height)});guidePoint=effectivePointNorm?{x:r.x+r.width*effectivePointNorm[0]-11,y:r.y+r.height*effectivePointNorm[1]-7}:{x:r.x+r.width/2-11,y:r.y+r.height/2-7};setGesture(r,command.step);if(gesturePath){const x1=Math.min(gesturePath.start.x,gesturePath.end.x),y1=Math.min(gesturePath.start.y,gesturePath.end.y);guideAvoidRect={x:x1,y:y1,width:Math.max(44,Math.abs(gesturePath.end.x-gesturePath.start.x)+44),height:Math.max(44,Math.abs(gesturePath.end.y-gesturePath.start.y)+44)};}else{guideAvoidRect={x:guidePoint.x,y:guidePoint.y,width:44,height:44};}if(chat&&!chat.isDestroyed()&&chat.isVisible())sizeChat(chatSize.expanded,chatSize.width,chatSize.height);buddy.setAlwaysOnTop(true,'screen-saver');
+ const clearSay=buildStepInstruction(command.step,inferred,command.say);
+ if(resolution.resolved){inGuideSession=true;const b=resolution.bounds;if(![b.x,b.y,b.width,b.height].every(Number.isFinite)||b.width<=0||b.height<=0)throw new Error('Elemen belum bisa ditunjuk.');if(target&&context?.handle!==target.handle){try{await native(['bring-front',target.handle]);}catch{}if(chat&&!chat.isDestroyed()&&chat.isVisible()){chat.setAlwaysOnTop(true,'screen-saver');chat.moveTop();}}const r=screen.screenToDipRect(null,{x:Math.round(b.x),y:Math.round(b.y),width:Math.round(b.width),height:Math.round(b.height)});guidePoint=effectivePointNorm?{x:r.x+r.width*effectivePointNorm[0]-11,y:r.y+r.height*effectivePointNorm[1]-7}:{x:r.x+r.width/2-11,y:r.y+r.height/2-7};setGesture(r,command.step);const stepNum=cachedPlan&&cachedPlan.recordingId===command.step.recordingId?cachedPlan.index+1:Number(command.step?.seq||1);const totalSteps=cachedPlan&&cachedPlan.recordingId===command.step.recordingId?cachedPlan.steps.length:Number(command.total||0);buddyBubble={text:clearSay||command.explanation||'Ikuti kursor biru.',step:stepNum,total:totalSteps};buddyFlip='';sendBuddyBubble(false,false);if(gesturePath){const x1=Math.min(gesturePath.start.x,gesturePath.end.x),y1=Math.min(gesturePath.start.y,gesturePath.end.y);guideAvoidRect={x:x1,y:y1,width:Math.max(44,Math.abs(gesturePath.end.x-gesturePath.start.x)+44),height:Math.max(44,Math.abs(gesturePath.end.y-gesturePath.start.y)+44)};}else{guideAvoidRect={x:guidePoint.x,y:guidePoint.y,width:44,height:44};}if(chat&&!chat.isDestroyed()&&chat.isVisible())sizeChat(chatSize.expanded,chatSize.width,chatSize.height);buddy.setAlwaysOnTop(true,'screen-saver');
    // Do not expose the guide until the native hook has installed its
    // low-level listener. The promise resolves on the native `ready` event,
    // while the child continues watching in the background until the gesture
@@ -365,7 +372,6 @@ async function guide(input:any){
    lastSeq=command.step.seq;lastRecording=command.step.recordingId;lastStepId=command.step.stepId;
  }else if(!appWaitTimer){hideGuide(false);}
  void api('/v1/ack',{cmdId:command.cmdId,stepId:command.step.stepId,resolved:Boolean(resolution.resolved),strategy:resolution.strategy||null}).catch(()=>{});
- const clearSay=buildStepInstruction(command.step,inferred,command.say);
  return {message:command.explanation||clearSay,instruction:clearSay,resolved:Boolean(resolution.resolved),reason:resolution.reason||'',event:command.step.event,shortcut:[...(command.step.modifiers||[]),command.step.key||''].filter(Boolean).join(' + '),source:command.source,seq:command.step.seq,total:command.total};
 }
 app.whenReady().then(async()=>{
@@ -425,7 +431,20 @@ app.whenReady().then(async()=>{
   if(!buddyPosition)buddyPosition={x:p.x+19,y:p.y+9};
   if(!guidePoint&&Math.hypot(target.x-buddyPosition.x,target.y-buddyPosition.y)>600)buddyPosition=target;
   else{buddyPosition.x+=(target.x-buddyPosition.x)*.22;buddyPosition.y+=(target.y-buddyPosition.y)*.22;}
-  buddy.setBounds({x:Math.round(buddyPosition.x),y:Math.round(buddyPosition.y),width:44,height:44});if(!buddy.isVisible())buddy.showInactive();
+  const bx=Math.round(buddyPosition.x),by=Math.round(buddyPosition.y);
+  if(buddyBubble&&guidePoint){
+   const W=296,H=96;
+   const flipLeft=bx+W>a.x+a.width;
+   const flipUp=by+H>a.y+a.height;
+   const flipKey=`${flipLeft}:${flipUp}`;
+   if(flipKey!==buddyFlip){buddyFlip=flipKey;sendBuddyBubble(flipLeft,flipUp);}
+   const wx=flipLeft?Math.max(a.x,bx-(W-44)):bx;
+   const wy=flipUp?Math.max(a.y,by-(H-44)):by;
+   buddy.setBounds({x:wx,y:wy,width:W,height:H});
+  }else{
+   buddy.setBounds({x:bx,y:by,width:44,height:44});
+  }
+  if(!buddy.isVisible())buddy.showInactive();
  },16).unref();
 });
 app.on('window-all-closed',()=>{});

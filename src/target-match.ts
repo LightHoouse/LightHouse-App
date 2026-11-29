@@ -193,7 +193,17 @@ export function buildStepInstruction(step: any, inferred: TargetSpec | null, fal
     const shortcut = [...(Array.isArray(step?.modifiers) ? step.modifiers : []), step?.key || ''].filter(Boolean).join(' + ');
     if (shortcut) return `Tekan ${shortcut}.`;
   }
-  return fallbackSay;
+  if (fallbackSay && fallbackSay.trim()) return fallbackSay;
+  const rawName = String(step?.target?.name || '').trim();
+  const targetName = rawName && !isCoarseTarget(step) ? rawName : '';
+  if (event === 'scroll') {
+    const dir = step?.direction === 'up' ? 'atas' : 'bawah';
+    return targetName ? `Scroll ke ${dir} pada ${targetName}.` : `Scroll ke ${dir} mengikuti arah kursor biru.`;
+  }
+  if (event === 'rightClick') return targetName ? `Klik kanan ${targetName}.` : 'Klik kanan target yang ditunjuk.';
+  if (event === 'doubleClick') return targetName ? `Klik dua kali ${targetName}.` : 'Klik dua kali target yang ditunjuk.';
+  if (event === 'type') return targetName ? `Ketik pada ${targetName}.` : 'Ketik pada kolom yang ditunjuk.';
+  return targetName ? `Klik ${targetName}.` : 'Klik target yang ditunjuk.';
 }
 
 function isUndoStep(step: any): boolean {
