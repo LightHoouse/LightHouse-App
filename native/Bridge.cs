@@ -309,7 +309,8 @@ class Bridge {
     }){IsBackground=true};worker.SetApartmentState(ApartmentState.STA);worker.Start();
     var shutdown=new System.Windows.Forms.Timer();shutdown.Interval=50;
     shutdown.Tick+=(s,a)=>{if(StopRequested&&!worker.IsAlive)Application.ExitThread();};shutdown.Start();
-    Write(new {kind="ready"});
+    var readyTimer=new System.Windows.Forms.Timer();readyTimer.Interval=1;
+    readyTimer.Tick+=(s,a)=>{readyTimer.Stop();readyTimer.Dispose();Write(new {kind="ready"});};readyTimer.Start();
     Application.Run();shutdown.Stop();UnhookWindowsHookEx(Hook);UnhookWindowsHookEx(KeyboardHook);
   }
   static AutomationElement Locate(Dictionary<string,string> t,out string strategy) {
