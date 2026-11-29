@@ -103,7 +103,7 @@ class Bridge {
     var ancestors=new List<object>();var parent=TreeWalker.ControlViewWalker.GetParent(e);
     for(int i=0;i<5&&parent!=null;i++,parent=TreeWalker.ControlViewWalker.GetParent(parent)){var pc=parent.Current;if(pc.NativeWindowHandle==Window.ToInt32())break;ancestors.Add(new {role=pc.ControlType.ProgrammaticName.Replace("ControlType.",""),name=pc.IsPassword||pc.ControlType==ControlType.Edit||pc.ControlType==ControlType.Document?"":pc.Name??""});}
     var patterns=new List<string>();foreach(var pattern in e.GetSupportedPatterns())patterns.Add(pattern.ProgrammaticName);
-    string version="";try{uint pid;GetWindowThreadProcessId(Window,out pid);version=Process.GetProcessById((int)pid).MainModule.FileVersionInfo.FileVersion??"";}catch{}
+    string version=AppVersion(Window);
     return new {className=c.ClassName??"",ancestors=ancestors,supportedPatterns=patterns,enabled=c.IsEnabled,bboxNorm=new double[]{root.Width>0?(r.X-root.X)/root.Width:0,root.Height>0?(r.Y-root.Y)/root.Height:0,root.Width>0?r.Width/root.Width:0,root.Height>0?r.Height/root.Height:0},appVersion=version};
   }
 
@@ -111,11 +111,36 @@ class Bridge {
   static IntPtr LastScrollWin=IntPtr.Zero;
   static string LastScrollDir="";
   static string LastTarget="";
+  static Dictionary<uint,string> ProcCache=new Dictionary<uint,string>();
+  static Dictionary<uint,string> VerCache=new Dictionary<uint,string>();
+  static IntPtr LastUrlWin=IntPtr.Zero;
+  static string LastUrlTitle="",LastUrlValue=null;
   static string Title(IntPtr h){var b=new StringBuilder(512);GetWindowText(h,b,b.Capacity);return b.ToString();}
-  static string ProcessName(IntPtr h){uint p;GetWindowThreadProcessId(h,out p);return Process.GetProcessById((int)p).ProcessName;}
-  static string BrowserUrl(IntPtr h,string proc){
-    string p=(proc??"").ToLowerInvariant();
-    if(p!="chrome"&&p!="msedge"&&p!="brave"&&p!="firefox"&&p!="opera"&&p!="vivaldi"&&p!="arc")return null;
+  static string ProcessName(IntPtr h){
+    uint p;GetWindowThreadProcessId(h,out p);
+    if(p==0)return "";
+    string cached;
+    if(ProcCache.TryGetValue(p,out cached))return cached;
+    string name=Process.GetProcessById((int)p).ProcessName;
+    if(ProcCache.Count>256)ProcCache.Clear();
+    ProcCache[p]=name;
+    return name;
+  }
+  static string AppVersion(IntPtr h){
+    uint p;GetWindowThreadProcessId(h,out p);
+    if(p==0)return "";
+    string cached;
+    if(VerCache.TryGetValue(p,out cached))return cached;
+    string ver="";
+    try{ver=Process.GetProcessById((int)p).MainModule.FileVersionInfo.FileVersion??"";}catch{}
+    if(VerCache.Count>256)VerCache.Clear();
+    VerCache[p]=ver;
+    return ver;
+  }
+  static string BrowserUrl(IntPtr h,string proc,string title){
+    if(!IsBrowserProcess(proc))return null;
+    if(h==LastUrlWin&&title==LastUrlTitle)return LastUrlValue;
+    string found=null;
     try{
       var root=AutomationElement.FromHandle(h);
       var edits=root.FindAll(TreeScope.Descendants,new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Edit));
@@ -131,13 +156,14 @@ class Bridge {
               int q=raw.IndexOfAny(new char[]{'?','#'});
               if(q>=0)raw=raw.Substring(0,q);
               if(raw.Length>500)raw=raw.Substring(0,500);
-              return raw;
+              found=raw;break;
             }
           }
         }catch{}
       }
     }catch{}
-    return null;
+    LastUrlWin=h;LastUrlTitle=title;LastUrlValue=found;
+    return found;
   }
   static void Write(object value){Console.WriteLine(Json.Serialize(value));Console.Out.Flush();}
   static bool Allowed(IntPtr h){try{string p=ProcessName(h);return h!=IntPtr.Zero && IsWindowVisible(h) && p!="Lighthouse" && p!="electron" && p!="LighthouseBridge";}catch{return false;}}
@@ -176,7 +202,7 @@ class Bridge {
     }
     string title=Title(Window);if(title.Length>300)title=title.Substring(0,300);
     string proc=ProcessName(Window);
-    string url=BrowserUrl(Window,proc);
+    string url=BrowserUrl(Window,proc,title);
     object winObj=url!=null?(object)new {process=proc,title=title,url=url}:new {process=proc,title=title};
     var row=new Dictionary<string,object>{{"eventId",Guid.NewGuid().ToString()},{"event",kind},{"target",t},{"window",winObj},{"timestamp",now}};
     Dictionary<string,object> pre;Prior.TryGetValue(Window.ToInt64(),out pre);
@@ -207,8 +233,8 @@ class Bridge {
     if(code>=0) {
       int key=Marshal.ReadInt32(data),m=message.ToInt32();
       bool down=m==0x100||m==0x104,up=m==0x101||m==0x105,alt=(GetAsyncKeyState(0x12)&0x8000)!=0;
-      if(key==0x26||key==0x28) {
-        bool chat=ChatVisible()&&!ChatFocused();
+      if((key==0x26||key==0x28)&&(alt||ScrollUpDown||ScrollDownDown)) {
+        bool chat=alt&&ChatVisible()&&!ChatFocused();
         if(key==0x26) {
           if(down&&alt&&chat&&!ScrollUpDown){ScrollUpDown=true;Write(new {kind="chat-scroll",direction="up"});}
           if(up){bool was=ScrollUpDown;ScrollUpDown=false;if((alt&&chat)||was)return new IntPtr(1);}
@@ -339,7 +365,7 @@ class Bridge {
         var foreground=GetForegroundWindow();
         if(RecordAll?Allowed(foreground):foreground==Window) {
           if(RecordAll)Window=foreground;
-          if(tick-lastSnapshot>200){Prior[Window.ToInt64()]=State(Window);lastSnapshot=tick;}
+          if(tick-lastSnapshot>1200){Prior[Window.ToInt64()]=State(Window);lastSnapshot=tick;}
 
         }
       } catch { /* An element may disappear while an application changes screens. */ }
@@ -432,7 +458,9 @@ class Bridge {
     Hook=SetWindowsHookEx(14,Callback,GetModuleHandle(null),0);
     if(action=="keypress")KeyboardHook=SetWindowsHookEx(13,RecordKeyCallback,GetModuleHandle(null),0);
     if(Hook==IntPtr.Zero||(action=="keypress"&&KeyboardHook==IntPtr.Zero))throw new Exception("Input observer unavailable");
-    var timer=new System.Windows.Forms.Timer();timer.Interval=100;int misses=0;
+    var timer=new System.Windows.Forms.Timer();timer.Interval=40;int misses=0;
+    long lastPosCheck=0;
+    System.Windows.Rect lastEmitted=bounds;
     timer.Tick+=(s,a)=>{
       try{
         while(Shortcuts.Count>0){var command=Shortcuts.Dequeue();if(action=="keypress"&&gesture!=null&&gesture.ContainsKey("key")&&(string)gesture["key"]==command.Item2&&MatchesModifiers(gesture)){Write(new {kind="gesture-completed"});Application.ExitThread();return;}}
@@ -466,20 +494,39 @@ class Bridge {
           }
           if(completed){Write(new {kind=action=="scroll"||action=="dragDrop"||action=="keypress"?"gesture-completed":"target-clicked"});Application.ExitThread();return;}
         }
+        long nowTick=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        if(nowTick-lastPosCheck<500)return;
+        lastPosCheck=nowTick;
         if(!IsWindowVisible(Window)){Write(new {kind="target-lost"});Application.ExitThread();return;}
         if(useBbox&&bboxNorm!=null&&bboxNorm.Count==4){
-          Rect wr;if(!GetWindowRect(Window,out wr)||wr.right<=wr.left||wr.bottom<=wr.top){if(++misses>=10){Write(new {kind="target-lost"});Application.ExitThread();}return;}
+          Rect wr;if(!GetWindowRect(Window,out wr)||wr.right<=wr.left||wr.bottom<=wr.top){if(++misses>=6){Write(new {kind="target-lost"});Application.ExitThread();}return;}
           misses=0;
           double nx=Convert.ToDouble(bboxNorm[0]),ny=Convert.ToDouble(bboxNorm[1]),nw=Convert.ToDouble(bboxNorm[2]),nh=Convert.ToDouble(bboxNorm[3]);
           bounds=new System.Windows.Rect(wr.left+nx*(wr.right-wr.left),wr.top+ny*(wr.bottom-wr.top),Math.Max(24,nw*(wr.right-wr.left)),Math.Max(24,nh*(wr.bottom-wr.top)));
-          Write(new {kind="target-position",bounds=new {x=bounds.X,y=bounds.Y,width=bounds.Width,height=bounds.Height}});
+          if(Math.Abs(bounds.X-lastEmitted.X)>=2||Math.Abs(bounds.Y-lastEmitted.Y)>=2||Math.Abs(bounds.Width-lastEmitted.Width)>=2||Math.Abs(bounds.Height-lastEmitted.Height)>=2){
+            lastEmitted=bounds;
+            Write(new {kind="target-position",bounds=new {x=bounds.X,y=bounds.Y,width=bounds.Width,height=bounds.Height}});
+          }
           return;
         }
-        element=Locate(target,out strategy);
-        if(element==null){if(++misses>=10){Write(new {kind="target-lost"});Application.ExitThread();}return;}
-        misses=0;bounds=element.Current.BoundingRectangle;
-        Write(new {kind="target-position",bounds=new {x=bounds.X,y=bounds.Y,width=bounds.Width,height=bounds.Height}});
-      }catch{if(++misses>=10){Write(new {kind="target-lost"});Application.ExitThread();}}
+        bool gotBounds=false;
+        if(element!=null){
+          try{
+            var r=element.Current.BoundingRectangle;
+            if(!r.IsEmpty&&r.Width>0&&r.Height>0&&!element.Current.IsOffscreen){bounds=r;gotBounds=true;}
+          }catch{}
+        }
+        if(!gotBounds){
+          element=Locate(target,out strategy);
+          if(element==null){if(++misses>=6){Write(new {kind="target-lost"});Application.ExitThread();}return;}
+          bounds=element.Current.BoundingRectangle;
+        }
+        misses=0;
+        if(Math.Abs(bounds.X-lastEmitted.X)>=2||Math.Abs(bounds.Y-lastEmitted.Y)>=2||Math.Abs(bounds.Width-lastEmitted.Width)>=2||Math.Abs(bounds.Height-lastEmitted.Height)>=2){
+          lastEmitted=bounds;
+          Write(new {kind="target-position",bounds=new {x=bounds.X,y=bounds.Y,width=bounds.Width,height=bounds.Height}});
+        }
+      }catch{if(++misses>=6){Write(new {kind="target-lost"});Application.ExitThread();}}
     };
     timer.Start();Write(new {kind="ready"});Application.Run();timer.Stop();UnhookWindowsHookEx(Hook);if(KeyboardHook!=IntPtr.Zero)UnhookWindowsHookEx(KeyboardHook);
   }

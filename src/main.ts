@@ -57,13 +57,21 @@ if(!primaryInstance)app.exit(0);
 app.on('second-instance',(_event,args)=>{const file=fileArgument(args);if(file&&panel)void previewRecording(file).catch(e=>dialog.showErrorBox('Unable to open recording',e.message));else if(panel)showPanel();});
 app.setAppUserModelId('com.lighthouse.labassistant');
 let gesturePath:{start:{x:number;y:number};end:{x:number;y:number};points?:{x:number;y:number}[];started:number}|undefined;
+let lastBuddyBounds='',lastChatBounds='';
+function setBuddyBoundsIfChanged(x:number,y:number,width:number,height:number){
+ const key=`${x},${y},${width},${height}`;
+ if(key===lastBuddyBounds)return;
+ lastBuddyBounds=key;
+ buddy.setBounds({x,y,width,height});
+}
 function sizeChat(expanded:boolean,composerWidth=116,replyHeight=180){
  chatSize={expanded,width:composerWidth,height:replyHeight};
  const refPoint=guideAvoidRect?{x:guideAvoidRect.x+guideAvoidRect.width/2,y:guideAvoidRect.y+guideAvoidRect.height/2}:chatAnchor;
  const area=screen.getDisplayNearestPoint(refPoint).workArea;
  const requested={width:expanded?350:Math.max(52,Math.min(280,composerWidth+16)),height:expanded?Math.max(120,Math.min(330,replyHeight)):50};
  const placed=guideAvoidRect?dockChatAway(area,requested,guideAvoidRect):placeChat(chatAnchor,area,requested);
- chat.setBounds(placed.bounds);
+ const bKey=`${placed.bounds.x},${placed.bounds.y},${placed.bounds.width},${placed.bounds.height}`;
+ if(bKey!==lastChatBounds){lastChatBounds=bKey;chat.setBounds(placed.bounds);}
  const key=`${placed.above}:${placed.left}`;
  if(key!==chatPlacement){chatPlacement=key;chat.webContents.send('chat:placement',{above:placed.above,left:placed.left});}
 }
@@ -240,11 +248,8 @@ function setGesture(r:{x:number;y:number;width:number;height:number},step:any){
 }
 async function observeOutcome(target:WindowInfo,command:any,interaction='target-clicked'){
  let outcome:'observed'|'not-observed'|'unverifiable'='unverifiable';
- for(let attempt=0;attempt<3;attempt++){
-  await new Promise(resolve=>setTimeout(resolve,400));
-  try{outcome=verifyOutcome(command.step.capture?.preState,command.step.capture?.postState,await native(['snapshot',target.handle]));}catch{outcome='unverifiable';}
-  if(outcome!=='not-observed')break;
- }
+ await new Promise(resolve=>setTimeout(resolve,500));
+ try{outcome=verifyOutcome(command.step.capture?.preState,command.step.capture?.postState,await native(['snapshot',target.handle]));}catch{outcome='unverifiable';}
  await api('/v1/ack',{cmdId:command.cmdId,stepId:command.step.stepId,resolved:true,strategy:null,interaction,outcome});
 }
 function watchTarget(target:WindowInfo,locator:unknown,action:string,command:any,overrides?:{pointNorm?:number[]|null;bboxNorm?:number[]|null}):Promise<void>{
@@ -430,7 +435,8 @@ app.whenReady().then(async()=>{
   const target={x:Math.max(a.x,Math.min(point.x,a.x+a.width-44)),y:Math.max(a.y,Math.min(point.y,a.y+a.height-44))};
   if(!buddyPosition)buddyPosition={x:p.x+19,y:p.y+9};
   if(!guidePoint&&Math.hypot(target.x-buddyPosition.x,target.y-buddyPosition.y)>600)buddyPosition=target;
-  else{buddyPosition.x+=(target.x-buddyPosition.x)*.22;buddyPosition.y+=(target.y-buddyPosition.y)*.22;}
+  else if(Math.abs(target.x-buddyPosition.x)<0.6&&Math.abs(target.y-buddyPosition.y)<0.6){buddyPosition.x=target.x;buddyPosition.y=target.y;}
+  else{buddyPosition.x+=(target.x-buddyPosition.x)*.25;buddyPosition.y+=(target.y-buddyPosition.y)*.25;}
   const bx=Math.round(buddyPosition.x),by=Math.round(buddyPosition.y);
   if(buddyBubble&&guidePoint){
    const W=296,H=96;
@@ -440,12 +446,12 @@ app.whenReady().then(async()=>{
    if(flipKey!==buddyFlip){buddyFlip=flipKey;sendBuddyBubble(flipLeft,flipUp);}
    const wx=flipLeft?Math.max(a.x,bx-(W-44)):bx;
    const wy=flipUp?Math.max(a.y,by-(H-44)):by;
-   buddy.setBounds({x:wx,y:wy,width:W,height:H});
+   setBuddyBoundsIfChanged(wx,wy,W,H);
   }else{
-   buddy.setBounds({x:bx,y:by,width:44,height:44});
+   setBuddyBoundsIfChanged(bx,by,44,44);
   }
   if(!buddy.isVisible())buddy.showInactive();
- },16).unref();
+ },20).unref();
 });
 app.on('window-all-closed',()=>{});
 app.on('before-quit',event=>{if(!quitting){event.preventDefault();void quit();return;}globalShortcut.unregisterAll();shortcutHelper?.kill();guideWatcher?.kill();recorder?.kill();});
