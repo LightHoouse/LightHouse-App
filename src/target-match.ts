@@ -191,29 +191,29 @@ export function isMeaninglessCoarseClick(step: any, inferred: TargetSpec | null)
 export function buildStepInstruction(step: any, inferred: TargetSpec | null, fallbackSay: string): string {
   const event = String(step?.event || '');
   if (inferred?.name) {
-    return `Pilih ${inferred.name}.`;
+    return `Select ${inferred.name}.`;
   }
   if (event === 'dragDrop') {
     const tool = detectActiveTool(step);
     return tool
-      ? `Tarik di kanvas untuk menggambar ${tool} mengikuti arah kursor biru.`
-      : 'Tarik di area kerja mengikuti arah kursor biru.';
+      ? `Drag on the canvas to draw ${tool} following the blue cursor.`
+      : 'Drag on the workspace following the blue cursor.';
   }
   if (event === 'keypress') {
     const shortcut = [...(Array.isArray(step?.modifiers) ? step.modifiers : []), step?.key || ''].filter(Boolean).join(' + ');
-    if (shortcut) return `Tekan ${shortcut}.`;
+    if (shortcut) return `Press ${shortcut}.`;
   }
   if (fallbackSay && fallbackSay.trim()) return fallbackSay;
   const rawName = String(step?.target?.name || '').trim();
   const targetName = rawName && !isCoarseTarget(step) ? rawName : '';
   if (event === 'scroll') {
-    const dir = step?.direction === 'up' ? 'atas' : 'bawah';
-    return targetName ? `Scroll ke ${dir} pada ${targetName}.` : `Scroll ke ${dir} mengikuti arah kursor biru.`;
+    const dir = step?.direction === 'up' ? 'up' : 'down';
+    return targetName ? `Scroll ${dir} on ${targetName}.` : `Scroll ${dir} following the blue cursor.`;
   }
-  if (event === 'rightClick') return targetName ? `Klik kanan ${targetName}.` : 'Klik kanan target yang ditunjuk.';
-  if (event === 'doubleClick') return targetName ? `Klik dua kali ${targetName}.` : 'Klik dua kali target yang ditunjuk.';
-  if (event === 'type') return targetName ? `Ketik pada ${targetName}.` : 'Ketik pada kolom yang ditunjuk.';
-  return targetName ? `Klik ${targetName}.` : 'Klik target yang ditunjuk.';
+  if (event === 'rightClick') return targetName ? `Right-click ${targetName}.` : 'Right-click the pointed target.';
+  if (event === 'doubleClick') return targetName ? `Double-click ${targetName}.` : 'Double-click the pointed target.';
+  if (event === 'type') return targetName ? `Type into ${targetName}.` : 'Type into the pointed field.';
+  return targetName ? `Click ${targetName}.` : 'Click the pointed target.';
 }
 
 function isUndoStep(step: any): boolean {
@@ -349,7 +349,7 @@ export function friendlyAppName(processName: string): string {
   const clean = (processName || '').replace(/\.exe$/i, '').trim();
   const key = clean.toLowerCase();
   if (FRIENDLY_APPS[key]) return FRIENDLY_APPS[key];
-  return clean ? clean.charAt(0).toUpperCase() + clean.slice(1) : 'aplikasi';
+  return clean ? clean.charAt(0).toUpperCase() + clean.slice(1) : 'the app';
 }
 
 export function cleanBrowserTitle(title: string): string {
@@ -363,12 +363,12 @@ export function buildLaunchGuidance(stepWindow: { process?: string; title?: stri
   const url = typeof stepWindow?.url === 'string' ? stepWindow.url.trim() : '';
   const pageTitle = cleanBrowserTitle(stepWindow?.title || '');
   if (url) {
-    return `${appName} belum terbuka. Buka browser dan kunjungi ${url} dulu, lalu tekan Alt+L lagi.`;
+    return `${appName} is not open yet. Open your browser and visit ${url} first, then press Alt+L again.`;
   }
   if (/^(chrome|msedge|brave|firefox|opera|vivaldi|arc)$/i.test((stepWindow?.process || '').replace(/\.exe$/i, '')) && pageTitle) {
-    return `${appName} belum terbuka. Buka browser ke halaman "${pageTitle}" dulu, lalu tekan Alt+L lagi.`;
+    return `${appName} is not open yet. Open your browser to "${pageTitle}" first, then press Alt+L again.`;
   }
-  return `${appName} belum terbuka. Buka ${appName} dulu, lalu tekan Alt+L lagi.`;
+  return `${appName} is not open yet. Open ${appName} first, then press Alt+L again.`;
 }
 
 function titleTokens(text: string): Set<string> {

@@ -49,12 +49,12 @@ let conversation:{role:'user'|'assistant';content:string}[]=[];
 let pendingFile:string|undefined,importPreview:any=null;
 let cursorAppearance={color:'#3380ff',shape:'arrow'};
 let selectedDisplayId='primary';
-function availableDisplays(){const all=screen.getAllDisplays();const primaryId=screen.getPrimaryDisplay().id;return all.map((d,i)=>{const r=screen.dipToScreenRect(null,d.bounds);return {id:String(d.id),primary:d.id===primaryId,label:`Layar ${i+1}${d.id===primaryId?' (Utama)':''} · ${r.width}x${r.height}`,bounds:r};});}
+function availableDisplays(){const all=screen.getAllDisplays();const primaryId=screen.getPrimaryDisplay().id;return all.map((d,i)=>{const r=screen.dipToScreenRect(null,d.bounds);return {id:String(d.id),primary:d.id===primaryId,label:`Display ${i+1}${d.id===primaryId?' (Primary)':''} · ${r.width}x${r.height}`,bounds:r};});}
 function activeDisplayFilter(){const all=availableDisplays();if(all.length<=1||selectedDisplayId==='all')return undefined;if(selectedDisplayId==='primary')return all.find(d=>d.primary)||all[0];return all.find(d=>d.id===selectedDisplayId)||all.find(d=>d.primary)||all[0];}
 function fileArgument(args:string[]){return args.find(a=>path.isAbsolute(a)&&a.toLowerCase().endsWith('.lighthouse'));}
 const primaryInstance=app.requestSingleInstanceLock();
 if(!primaryInstance)app.exit(0);
-app.on('second-instance',(_event,args)=>{const file=fileArgument(args);if(file&&panel)void previewRecording(file).catch(e=>dialog.showErrorBox('Rekaman tidak dapat dibuka',e.message));else if(panel)showPanel();});
+app.on('second-instance',(_event,args)=>{const file=fileArgument(args);if(file&&panel)void previewRecording(file).catch(e=>dialog.showErrorBox('Unable to open recording',e.message));else if(panel)showPanel();});
 app.setAppUserModelId('com.lighthouse.labassistant');
 let gesturePath:{start:{x:number;y:number};end:{x:number;y:number};points?:{x:number;y:number}[];started:number}|undefined;
 function sizeChat(expanded:boolean,composerWidth=116,replyHeight=180){
@@ -73,13 +73,13 @@ const nativePath=()=>app.isPackaged?path.join(process.resourcesPath,'native/Ligh
 const webPreferences={preload:path.join(dir,'preload.cjs'),sandbox:true,contextIsolation:true,nodeIntegration:false};
 function secure(w:BrowserWindow){w.setMenu(null);w.webContents.setWindowOpenHandler(()=>({action:'deny'}));w.webContents.on('will-navigate',e=>e.preventDefault());}
 function save(){const p=path.join(app.getPath('userData'),'membership.enc');if(session)writeFileSync(p,storage.encrypt(JSON.stringify(session)));else if(existsSync(p))unlinkSync(p);}
-async function api(route:string,body?:unknown){const timeoutMs=route==='/v1/guide'?75000:route.includes('/steps')?30000:15000;const r=await fetch(apiBase+route,{method:body===undefined?'GET':'POST',headers:{'content-type':'application/json',...(session?{authorization:`Bearer ${session.token}`}:{})},body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(timeoutMs)});const data=await r.json() as any;if(!r.ok)throw new Error(data.error||'Koneksi terputus. Coba lagi.');return data;}
+async function api(route:string,body?:unknown){const timeoutMs=route==='/v1/guide'?75000:route.includes('/steps')?30000:15000;const r=await fetch(apiBase+route,{method:body===undefined?'GET':'POST',headers:{'content-type':'application/json',...(session?{authorization:`Bearer ${session.token}`}:{})},body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(timeoutMs)});const data=await r.json() as any;if(!r.ok)throw new Error(data.error||'Connection lost. Please try again.');return data;}
 async function native(args:string[]){const {stdout}=await execute(nativePath(),args,{windowsHide:true,timeout:15000,maxBuffer:2_000_000});return JSON.parse(stdout.trim().replace(/^\uFEFF/,''));}
 function elapsedRecording(){return recordElapsedMs+(recording?Math.max(0,performance.now()-recordActiveSince):0);}
 function freezeRecording(){recordElapsedMs=elapsedRecording();recording=false;}
 function state(){const displays=availableDisplays();return {version:app.getVersion(),update:updateInfo,lastExport,importPreview,session:session?{role:session.role,group:session.group}:null,recording,recordingId,captured,uploaded,pending:queue.length,recordError,recordElapsedMs:elapsedRecording(),hotkey,lastEvent,lastAction,hotkeyAt,chatError,guideStatus,guidePoint:guidePoint||null,displays,selectedDisplayId:displays.length>1?selectedDisplayId:'all'};}
-async function checkForUpdate(){const current=app.getVersion();try{const response=await fetch('https://api.github.com/repos/LightHoouse/LightHouse-App/releases/latest',{headers:{accept:'application/vnd.github+json','user-agent':'Lighthouse-App'},signal:AbortSignal.timeout(8000)});if(!response.ok)throw new Error('release lookup failed');const release=await response.json() as any;const latest=typeof release.tag_name==='string'?release.tag_name.replace(/^v/,''):null;const exeAsset=Array.isArray(release.assets)?release.assets.find((a:any)=>typeof a?.browser_download_url==='string'&&a.browser_download_url.toLowerCase().endsWith('.exe')):null;updateInfo={current,latest,url:typeof release.html_url==='string'?release.html_url:null,downloadUrl:exeAsset?.browser_download_url||null,available:Boolean(latest&&/^\d+\.\d+\.\d+$/.test(latest)&&latest.split('.').reduce((r:number,n:string,i:number)=>r||Math.sign(Number(n)-Number(current.split('-')[0].split('.')[i])),0)>0),checkedAt:Date.now()};}catch{updateInfo={current,latest:null,url:null,downloadUrl:null,available:false,checkedAt:Date.now(),error:'Gagal memeriksa update. Coba lagi.'};}update();return updateInfo;}
-async function installUpdate(){if(recordingId)throw new Error('Selesaikan rekaman sebelum upgrade.');if(!updateInfo.downloadUrl)await checkForUpdate();if(!updateInfo.available||!updateInfo.downloadUrl){await shell.openExternal(updateInfo.url||'https://github.com/LightHoouse/LightHouse-App/releases/latest');return {openedBrowser:true};}const res=await fetch(updateInfo.downloadUrl,{headers:{'user-agent':'Lighthouse-App'},signal:AbortSignal.timeout(120000)});if(!res.ok)throw new Error('Gagal mengunduh installer update.');const file=path.join(tmpdir(),`Lighthouse-Setup-${updateInfo.latest}.exe`);writeFileSync(file,Buffer.from(await res.arrayBuffer()));spawn(file,[],{detached:true,stdio:'ignore'}).unref();setTimeout(()=>{void quit();},300);return {launched:true,version:updateInfo.latest};}
+async function checkForUpdate(){const current=app.getVersion();try{const response=await fetch('https://api.github.com/repos/LightHoouse/LightHouse-App/releases/latest',{headers:{accept:'application/vnd.github+json','user-agent':'Lighthouse-App'},signal:AbortSignal.timeout(8000)});if(!response.ok)throw new Error('release lookup failed');const release=await response.json() as any;const latest=typeof release.tag_name==='string'?release.tag_name.replace(/^v/,''):null;const exeAsset=Array.isArray(release.assets)?release.assets.find((a:any)=>typeof a?.browser_download_url==='string'&&a.browser_download_url.toLowerCase().endsWith('.exe')):null;updateInfo={current,latest,url:typeof release.html_url==='string'?release.html_url:null,downloadUrl:exeAsset?.browser_download_url||null,available:Boolean(latest&&/^\d+\.\d+\.\d+$/.test(latest)&&latest.split('.').reduce((r:number,n:string,i:number)=>r||Math.sign(Number(n)-Number(current.split('-')[0].split('.')[i])),0)>0),checkedAt:Date.now()};}catch{updateInfo={current,latest:null,url:null,downloadUrl:null,available:false,checkedAt:Date.now(),error:'Failed to check for updates. Please try again.'};}update();return updateInfo;}
+async function installUpdate(){if(recordingId)throw new Error('Finish the recording before upgrading.');if(!updateInfo.downloadUrl)await checkForUpdate();if(!updateInfo.available||!updateInfo.downloadUrl){await shell.openExternal(updateInfo.url||'https://github.com/LightHoouse/LightHouse-App/releases/latest');return {openedBrowser:true};}const res=await fetch(updateInfo.downloadUrl,{headers:{'user-agent':'Lighthouse-App'},signal:AbortSignal.timeout(120000)});if(!res.ok)throw new Error('Failed to download update installer.');const file=path.join(tmpdir(),`Lighthouse-Setup-${updateInfo.latest}.exe`);writeFileSync(file,Buffer.from(await res.arrayBuffer()));spawn(file,[],{detached:true,stdio:'ignore'}).unref();setTimeout(()=>{void quit();},300);return {launched:true,version:updateInfo.latest};}
 function update(){for(const w of [panel,toolbar,chat])if(w&&!w.isDestroyed())w.webContents.send('lab:state',state());}
 function setChatPassThrough(pass:boolean){if(!chat||chat.isDestroyed())return;try{chat.setIgnoreMouseEvents(pass,{forward:true});}catch{chat.setIgnoreMouseEvents(pass);}}
 function pointHelperAtBounds(b:{x:number;y:number;width:number;height:number}){
@@ -110,37 +110,37 @@ function hideGuide(keepSession=false){clearAppWaiter();gesturePath=undefined;gui
 function hideChat(){guideVersion++;guideAbort?.abort();if(chat&&!chat.isDestroyed())chat.hide();hideGuide();if(!quitting&&session?.role==='student'&&panel&&!panel.isDestroyed()&&!panel.isVisible()&&buddy&&!buddy.isDestroyed())buddy.showInactive();}
 function showManagement(){showPanel();panel.webContents.send('lab:management-open');}
 function showPanel(){panel.show();panel.focus();panel.webContents.send('lab:panel-open');update();}
-async function flush(){if(upload)return upload;upload=(async()=>{while(queue.length){await api(`/v1/recordings/${recordingId}/steps`,queue[0]);const sent=queue.shift() as any;if(!sent?.enrichment)uploaded++;recordError='';persistRecorder();update();}})();try{await upload;}catch(e){recordError='Menghubungkan ulang?';update();throw e;}finally{upload=undefined;}}
+async function flush(){if(upload)return upload;upload=(async()=>{while(queue.length){await api(`/v1/recordings/${recordingId}/steps`,queue[0]);const sent=queue.shift() as any;if(!sent?.enrichment)uploaded++;recordError='';persistRecorder();update();}})();try{await upload;}catch(e){recordError='Reconnecting...';update();throw e;}finally{upload=undefined;}}
 async function startRecorder(){
  const picked=activeDisplayFilter();const recArgs=picked?['record-all',String(picked.bounds.x),String(picked.bounds.y),String(picked.bounds.width),String(picked.bounds.height)]:['record-all'];
  recordError='';recorder=spawn(nativePath(),recArgs,{windowsHide:true,stdio:['pipe','pipe','pipe']});const child=recorder;
- await new Promise<void>((resolve,reject)=>{let ready=false;const timer=setTimeout(()=>{child.kill();reject(new Error('Recorder tidak merespons.'));},10000);
- createInterface({input:child.stdout!}).on('line',line=>{try{const row=JSON.parse(line.replace(/^\uFEFF/,''));if(row.kind==='ready'){ready=true;clearTimeout(timer);recordActiveSince=performance.now();recording=true;update();resolve();}if(row.kind==='step'||row.kind==='enrichment'){const capturedEvent={...row.step,enrichment:row.kind==='enrichment'};queue.push(capturedEvent);mergeEvent(recordedEvents,capturedEvent);if(row.kind==='step'){captured++;lastEvent=row.step.event;lastAction={event:row.step.event,key:row.step.key||null,modifiers:row.step.modifiers||[],timestamp:row.step.timestamp||Date.now()};}persistRecorder();update();void flush().catch(()=>{});}if(row.kind==='error'){recordError=row.error;update();if(!ready){clearTimeout(timer);reject(new Error(row.error));}}}catch{recordError='Penyimpanan lokal gagal. Rekaman dijeda.';void pause().catch(()=>{});update();}});
- child.on('error',()=>{clearTimeout(timer);reject(new Error('Recorder Windows tidak tersedia.'));});child.on('exit',()=>{if(recorder===child){recorder=undefined;freezeRecording();if(ready)recordError='Rekaman terjeda. Tekan lanjut.';update();}if(!ready){clearTimeout(timer);reject(new Error('Recorder gagal dimulai.'));}});
+ await new Promise<void>((resolve,reject)=>{let ready=false;const timer=setTimeout(()=>{child.kill();reject(new Error('Recorder did not respond.'));},10000);
+ createInterface({input:child.stdout!}).on('line',line=>{try{const row=JSON.parse(line.replace(/^\uFEFF/,''));if(row.kind==='ready'){ready=true;clearTimeout(timer);recordActiveSince=performance.now();recording=true;update();resolve();}if(row.kind==='step'||row.kind==='enrichment'){const capturedEvent={...row.step,enrichment:row.kind==='enrichment'};queue.push(capturedEvent);mergeEvent(recordedEvents,capturedEvent);if(row.kind==='step'){captured++;lastEvent=row.step.event;lastAction={event:row.step.event,key:row.step.key||null,modifiers:row.step.modifiers||[],timestamp:row.step.timestamp||Date.now()};}persistRecorder();update();void flush().catch(()=>{});}if(row.kind==='error'){recordError=row.error;update();if(!ready){clearTimeout(timer);reject(new Error(row.error));}}}catch{recordError='Local storage failed. Recording paused.';void pause().catch(()=>{});update();}});
+ child.on('error',()=>{clearTimeout(timer);reject(new Error('Windows recorder is unavailable.'));});child.on('exit',()=>{if(recorder===child){recorder=undefined;freezeRecording();if(ready)recordError='Recording paused. Click resume.';update();}if(!ready){clearTimeout(timer);reject(new Error('Recorder failed to start.'));}});
  });
 }
 async function pause(){const child=recorder;recorder=undefined;freezeRecording();update();if(child){await new Promise<void>(resolve=>{const timer=setTimeout(()=>{child.kill();resolve();},2000);child.once('exit',()=>{clearTimeout(timer);resolve();});child.stdin?.on('error',()=>{});child.stdin?.write('stop\n');});}persistRecorder();}
 async function stop(){if(stopping)return stopping;stopping=(async()=>{stopRequested=true;await pause();persistRecorder();exportRecording();await flush();if(recordingId)await api(`/v1/recordings/${recordingId}/stop`,{});recordingId='';stopRequested=false;recordError='';persistRecorder();update();})();try{await stopping;}finally{stopping=undefined;}}
-async function record(){if(session?.role!=='assistant')throw new Error('Hanya asisten yang bisa merekam.');if(recordingId)throw new Error('Hentikan rekaman sebelumnya dulu.');const name='Sesi '+new Date().toLocaleString('id-ID',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});const r=await api('/v1/recordings',{name,process:'*'});recordingId=r.recordingId;recordElapsedMs=0;recordActiveSince=0;captured=uploaded=0;queue=[];recordedEvents=[];stopRequested=false;persistRecorder();await startRecorder();return state();}
+async function record(){if(session?.role!=='assistant')throw new Error('Only assistants can record.');if(recordingId)throw new Error('Stop the current recording first.');const name='Session '+new Date().toLocaleString('en-US',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});const r=await api('/v1/recordings',{name,process:'*'});recordingId=r.recordingId;recordElapsedMs=0;recordActiveSince=0;captured=uploaded=0;queue=[];recordedEvents=[];stopRequested=false;persistRecorder();await startRecorder();return state();}
 function recordingsDirectory(){const folder=process.env.LIGHTHOUSE_RECORDINGS_DIR||path.join(app.getPath('documents'),'Lighthouse','Recordings');mkdirSync(folder,{recursive:true});return folder;}
 function listRecordings(){return readdirSync(recordingsDirectory(),{withFileTypes:true}).filter(e=>e.isFile()&&e.name.toLowerCase().endsWith('.lighthouse')).map(e=>{const file=path.join(recordingsDirectory(),e.name);try{const stat=statSync(file);const parsed=portableSchema.safeParse(JSON.parse(readFileSync(file,'utf8')));if(!parsed.success)return null;const data=parsed.data;return {fileName:e.name,name:data.name,createdAt:data.createdAt,actions:data.steps.length,sizeBytes:stat.size,apps:[...new Set(data.steps.map(s=>s.window.process))]};}catch{return null;}}).filter(Boolean).sort((a:any,b:any)=>b.createdAt-a.createdAt);}
-function exportRecording(){if(!recordingId||!recordedEvents.length)return;const data=portableSchema.parse({format:'lighthouse-recording',version:1,name:('Sesi '+new Date(recordedEvents[0].timestamp).toLocaleString('id-ID')).slice(0,120),createdAt:recordedEvents[0].timestamp,steps:recordedEvents});const file=path.join(recordingsDirectory(),recordingId+'.lighthouse');writeFileSync(file+'.tmp',JSON.stringify(data,null,2),'utf8');renameSync(file+'.tmp',file);lastExport=file;}
+function exportRecording(){if(!recordingId||!recordedEvents.length)return;const data=portableSchema.parse({format:'lighthouse-recording',version:1,name:('Session '+new Date(recordedEvents[0].timestamp).toLocaleString('en-US')).slice(0,120),createdAt:recordedEvents[0].timestamp,steps:recordedEvents});const file=path.join(recordingsDirectory(),recordingId+'.lighthouse');writeFileSync(file+'.tmp',JSON.stringify(data,null,2),'utf8');renameSync(file+'.tmp',file);lastExport=file;}
 async function previewRecording(file?:string){
- if(!file){const picked=await dialog.showOpenDialog(panel,{title:'Buka rekaman',properties:['openFile'],filters:[{name:'Lighthouse recording',extensions:['lighthouse','json']}]});if(picked.canceled)return;file=picked.filePaths[0];}
- if(statSync(file).size>32_000_000)throw new Error('File terlalu besar (maksimal 32 MB).');
- const data=portableSchema.safeParse(JSON.parse(readFileSync(file,'utf8')));if(!data.success)throw new Error('Format rekaman tidak valid atau belum didukung.');
+ if(!file){const picked=await dialog.showOpenDialog(panel,{title:'Open recording',properties:['openFile'],filters:[{name:'Lighthouse recording',extensions:['lighthouse','json']}]});if(picked.canceled)return;file=picked.filePaths[0];}
+ if(statSync(file).size>32_000_000)throw new Error('File is too large (max 32 MB).');
+ const data=portableSchema.safeParse(JSON.parse(readFileSync(file,'utf8')));if(!data.success)throw new Error('Invalid or unsupported recording format.');
  pendingFile=file;importPreview={name:data.data.name,fileName:path.basename(file),actions:data.data.steps.length,createdAt:data.data.createdAt,apps:[...new Set(data.data.steps.map(s=>s.window.process))]};showPanel();update();panel.webContents.send('lab:import-preview');return importPreview;
 }
 async function importRecording(selectedFile?:string){
- if(session?.role!=='assistant')throw new Error('Impor tersedia untuk asisten.');if(recordingId)throw new Error('Hentikan sesi aktif sebelum impor.');
- const picked=selectedFile?{canceled:false,filePaths:[selectedFile]}:await dialog.showOpenDialog(panel,{title:'Impor rekaman Lighthouse',properties:['openFile'],filters:[{name:'Lighthouse recording',extensions:['lighthouse','json']}]});if(picked.canceled)return {cancelled:true};
- const file=picked.filePaths[0];if(statSync(file).size>32_000_000)throw new Error('File terlalu besar (maksimal 32 MB).');
- const parsed=portableSchema.safeParse(JSON.parse(readFileSync(file,'utf8')));if(!parsed.success)throw new Error('Format rekaman tidak valid atau versinya belum didukung.');
+ if(session?.role!=='assistant')throw new Error('Import is only available for assistants.');if(recordingId)throw new Error('Stop the active session before importing.');
+ const picked=selectedFile?{canceled:false,filePaths:[selectedFile]}:await dialog.showOpenDialog(panel,{title:'Import Lighthouse recording',properties:['openFile'],filters:[{name:'Lighthouse recording',extensions:['lighthouse','json']}]});if(picked.canceled)return {cancelled:true};
+ const file=picked.filePaths[0];if(statSync(file).size>32_000_000)throw new Error('File is too large (max 32 MB).');
+ const parsed=portableSchema.safeParse(JSON.parse(readFileSync(file,'utf8')));if(!parsed.success)throw new Error('Invalid or unsupported recording format.');
  const recording=await api('/v1/recordings',{name:parsed.data.name,process:'*'});recordingId=recording.recordingId;
  recordedEvents=parsed.data.steps.map(e=>({...e,eventId:randomUUID(),enrichment:false}));queue=[...recordedEvents];captured=queue.length;uploaded=0;recordElapsedMs=0;stopRequested=true;persistRecorder();update();await stop();return {ok:true};
 }
 async function management(){
- if(session?.role!=='assistant')throw new Error('Kelola kelas hanya untuk asisten.');
+ if(session?.role!=='assistant')throw new Error('Class management is only available for assistants.');
  const file=path.join(app.getPath('userData'),'management-'+session.group.groupId+'.enc');
  try{const [group,activity]=await Promise.all([api('/v1/group'),api('/v1/activity')]);const data={members:group.members,questions:activity.questions,savedAt:Date.now(),offline:false};writeFileSync(file,storage.encrypt(JSON.stringify(data)));return data;}
  catch(error){if(existsSync(file))return {...JSON.parse(decryptLocal(readFileSync(file))),offline:true};throw error;}
@@ -152,22 +152,22 @@ function scrollChat(direction:'up'|'down'){
 }
 function setupShortcuts(){
  shortcutRows=[];const register=(key:string,label:string,fn:()=>void)=>{const available=globalShortcut.register(key,fn);shortcutRows.push({key:keyLabel(key),label,available});};
- register('Alt+G','Buka group / kelola kelas',showPanel);
- register('Alt+H','Sembunyikan panel dan bantuan',()=>{panel.hide();hideChat();});
- register('Alt+Shift+K','Lihat shortcut',()=>{showPanel();panel.webContents.send('lab:shortcuts');});
+ register('Alt+G','Open group / manage class',showPanel);
+ register('Alt+H','Hide panel and helper',()=>{panel.hide();hideChat();});
+ register('Alt+Shift+K','View shortcuts',()=>{showPanel();panel.webContents.send('lab:shortcuts');});
  if(session?.role==='assistant'){
-  register('Alt+Shift+R','Mulai / jeda / lanjutkan rekaman',()=>{void (recording?pause():recordingId?(stopRequested?Promise.reject(new Error('Sesi sedang diselesaikan.')):startRecorder()):record()).catch(e=>{recordError=e.message;update();});});
-  register('Alt+Shift+S','Stop dan simpan rekaman',()=>{void stop().then(showManagement).catch(e=>{recordError=e.message;update();});});
-  register('Alt+Shift+O','Buka folder rekaman',()=>{void shell.openPath(recordingsDirectory());});
+  register('Alt+Shift+R','Start / pause / resume recording',()=>{void (recording?pause():recordingId?(stopRequested?Promise.reject(new Error('Session is finishing.')):startRecorder()):record()).catch(e=>{recordError=e.message;update();});});
+  register('Alt+Shift+S','Stop and save recording',()=>{void stop().then(showManagement).catch(e=>{recordError=e.message;update();});});
+  register('Alt+Shift+O','Open recordings folder',()=>{void shell.openPath(recordingsDirectory());});
  }
  if(session?.role==='student'){
-  shortcutRows.push({key:keyLabel('Alt+L'),label:'Buka / tutup pertanyaan',available:hotkey});
+  shortcutRows.push({key:keyLabel('Alt+L'),label:'Open / close chat',available:hotkey});
   if(process.platform!=='win32'){
-   register('Alt+Up','Gulir riwayat sesi chat ke atas',()=>scrollChat('up'));
-   register('Alt+Down','Gulir riwayat sesi chat ke bawah',()=>scrollChat('down'));
-  }else shortcutRows.push({key:'Alt + Up / Down',label:'Gulir riwayat sesi chat',available:hotkey});
+   register('Alt+Up','Scroll chat history up',()=>scrollChat('up'));
+   register('Alt+Down','Scroll chat history down',()=>scrollChat('down'));
+  }else shortcutRows.push({key:'Alt + Up / Down',label:'Scroll chat history',available:hotkey});
  }
- shortcutRows.push({key:'Enter',label:'Kirim pertanyaan (di chat)'},{key:'Esc',label:'Tutup chat / batalkan penunjuk'});
+ shortcutRows.push({key:'Enter',label:'Send question (in chat)'},{key:'Esc',label:'Close chat / cancel guide'});
 }
 function forceFocusChat(){if(!chat||chat.isDestroyed()||!chat.isVisible())return;chat.moveTop();chat.focus();chat.webContents.focus();if(!chat.isFocused()){try{const buf=chat.getNativeWindowHandle();const hwnd=buf.length>=8?buf.readBigInt64LE(0).toString():String(buf.readInt32LE(0));void execute(nativePath(),['focus-window',hwnd],{windowsHide:true,timeout:1500}).then(()=>{if(chat&&!chat.isDestroyed()&&chat.isVisible()){chat.focus();chat.webContents.focus();}}).catch(()=>{});}catch{}}}
 async function openChat(capturedContext?:WindowInfo){
@@ -197,20 +197,20 @@ function syncRole(){
  else if(session?.role==='student'){panel.hide();}
  else showPanel();
  setupShortcuts();
- tray.setToolTip(session?`Lighthouse Â· ${session.group.name}`:'Lighthouse');
- tray.setContextMenu(Menu.buildFromTemplate([{label:'Lighthouse',enabled:false},{label:'Group',click:showPanel},...(session?.role==='student'?[{label:`Tanya Lighthouse Â· ${process.platform==='darwin'?'Option+L':'Alt+L'}`,click:()=>{void openChat();}}]:[]),{type:'separator'},{label:'Tutup Lighthouse',click:()=>{void quit();}}]));update();
+ tray.setToolTip(session?`Lighthouse · ${session.group.name}`:'Lighthouse');
+ tray.setContextMenu(Menu.buildFromTemplate([{label:'Lighthouse',enabled:false},{label:'Group',click:showPanel},...(session?.role==='student'?[{label:`Ask Lighthouse · ${process.platform==='darwin'?'Option+L':'Alt+L'}`,click:()=>{void openChat();}}]:[]),{type:'separator'},{label:'Quit Lighthouse',click:()=>{void quit();}}]));update();
 }
 async function quit(){if(recordingId){try{await stop();}catch{persistRecorder();}}quitting=true;app.quit();}
 async function guideStream(body:unknown,requestId:string,requestSignal?:AbortSignal){
  const signal=requestSignal?AbortSignal.any([requestSignal,AbortSignal.timeout(150000)]):AbortSignal.timeout(150000);
  const response=await fetch(apiBase+'/v1/guide',{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${session!.token}`},body:JSON.stringify({...body as object,stream:true}),signal});
- if(!response.ok){const data=await response.json() as any;throw new Error(data.error||'Jawaban belum tersedia.');}
+ if(!response.ok){const data=await response.json() as any;throw new Error(data.error||'Answer is not available yet.');}
  if(!response.headers.get('content-type')?.includes('application/x-ndjson'))return response.json();
- if(!response.body)throw new Error('Jawaban kosong.');
+ if(!response.body)throw new Error('Empty response.');
  const decoder=new TextDecoder();let buffer='',result:any,total=0;
- const consume=(line:string)=>{if(!line.trim())return;const event=JSON.parse(line);if(event.type==='delta'){if(typeof event.text!=='string'||(total+=event.text.length)>4000)throw new Error('Jawaban tidak valid.');chat.webContents.send('chat:delta',{requestId,text:event.text});}else if(event.type==='result')result=event.command;else if(event.type==='error')throw new Error(event.message||'Jawaban terputus.');};
- for await(const chunk of response.body as any){buffer+=decoder.decode(chunk,{stream:true});if(buffer.length>65536)throw new Error('Jawaban terlalu besar.');let end;while((end=buffer.indexOf('\n'))>=0){consume(buffer.slice(0,end));buffer=buffer.slice(end+1);}}
- buffer+=decoder.decode();consume(buffer);if(!result)throw new Error('Jawaban terputus. Coba lagi.');return result;
+ const consume=(line:string)=>{if(!line.trim())return;const event=JSON.parse(line);if(event.type==='delta'){if(typeof event.text!=='string'||(total+=event.text.length)>4000)throw new Error('Invalid response.');chat.webContents.send('chat:delta',{requestId,text:event.text});}else if(event.type==='result')result=event.command;else if(event.type==='error')throw new Error(event.message||'Response interrupted.');};
+ for await(const chunk of response.body as any){buffer+=decoder.decode(chunk,{stream:true});if(buffer.length>65536)throw new Error('Response too large.');let end;while((end=buffer.indexOf('\n'))>=0){consume(buffer.slice(0,end));buffer=buffer.slice(end+1);}}
+ buffer+=decoder.decode();consume(buffer);if(!result)throw new Error('Response interrupted. Please try again.');return result;
 }
 function showDragMarker(start:{x:number;y:number},end:{x:number;y:number}){
  if(!marker||marker.isDestroyed())return;
@@ -252,9 +252,9 @@ function watchTarget(target:WindowInfo,locator:unknown,action:string,command:any
  const effBboxNorm=overrides&&'bboxNorm' in overrides?overrides.bboxNorm:(command.step.capture?.details?.bboxNorm||null);
  const child=spawn(nativePath(),['watch',target.handle,Buffer.from(JSON.stringify(locator)).toString('base64'),action,Buffer.from(JSON.stringify({...command.step.motion,pointNorm:effPointNorm,bboxNorm:effBboxNorm,direction:command.step.direction||'',button:command.step.button||'left',modifiers:command.step.modifiers||[],key:command.step.key||''})).toString('base64')],{windowsHide:true,stdio:['ignore','pipe','pipe']});guideWatcher=child;guideStatus='watching';
  return new Promise((resolve,reject)=>{
-  let ready=false;const timer=setTimeout(()=>{if(!ready){child.kill();reject(new Error('Mouse helper belum siap. Coba lagi.'));}},5000);
+  let ready=false;const timer=setTimeout(()=>{if(!ready){child.kill();reject(new Error('Mouse helper is not ready yet. Please try again.'));}},5000);
   createInterface({input:child.stdout!}).on('line',line=>{try{if(guideWatcher!==child)return;const event=JSON.parse(line.replace(/^\uFEFF/,''));if(event.kind==='ready'){ready=true;clearTimeout(timer);resolve();return;}if(event.kind==='target-position'){const b=event.bounds;if([b.x,b.y,b.width,b.height].every(Number.isFinite)&&b.width>0&&b.height>0){const r=screen.screenToDipRect(null,{x:Math.round(b.x),y:Math.round(b.y),width:Math.round(b.width),height:Math.round(b.height)});guidePoint=Array.isArray(effPointNorm)&&effPointNorm.length===2?{x:r.x+r.width*effPointNorm[0]-11,y:r.y+r.height*effPointNorm[1]-7}:{x:r.x+r.width/2-11,y:r.y+r.height/2-7};setGesture(r,command.step);}}else if(event.kind==='target-clicked'||event.kind==='gesture-completed'||event.kind==='target-lost'||event.kind==='error'){const ok=event.kind==='target-clicked'||event.kind==='gesture-completed';hideGuide(ok);guideStatus=event.kind;if(ok)void observeOutcome(target,command,event.kind).catch(()=>{});chat.webContents.send('chat:target',{status:event.kind==='target-clicked'?'clicked':event.kind==='gesture-completed'?'gesture':'lost'});}}catch{}});
-  child.on('error',()=>{clearTimeout(timer);if(!ready)reject(new Error('Mouse helper tidak tersedia.'));if(guideWatcher===child){hideGuide();guideStatus='watch-error';}});child.on('exit',(code)=>{clearTimeout(timer);if(!ready)reject(new Error('Mouse helper gagal dimulai.'));if(guideWatcher===child){hideGuide();guideStatus='watch-exit-'+code;}});
+  child.on('error',()=>{clearTimeout(timer);if(!ready)reject(new Error('Mouse helper is unavailable.'));if(guideWatcher===child){hideGuide();guideStatus='watch-error';}});child.on('exit',(code)=>{clearTimeout(timer);if(!ready)reject(new Error('Mouse helper failed to start.'));if(guideWatcher===child){hideGuide();guideStatus='watch-exit-'+code;}});
  });
 }
 const browserPattern=/^(?:chrome|msedge|brave|firefox|opera|vivaldi|arc|safari|chromium|waterfox|zen|com\.google\.chrome|com\.brave\.browser|com\.microsoft\.edgemac|org\.mozilla\.firefox|com\.apple\.safari|company\.thebrowser\.browser|com\.operasoftware\.opera|com\.vivaldi\.vivaldi)(?:\.exe)?$/i;
@@ -275,17 +275,17 @@ function preloadRecordingPlan(recordingId:string,activeProcess:string,currentSte
  })();
 }
 async function guide(input:any){
- if(session?.role!=='student')throw new Error('Bergabung sebagai mahasiswa untuk bertanya.');
+ if(session?.role!=='student')throw new Error('Join as a student to ask questions.');
  const question=typeof input?.question==='string'?input.question.trim().slice(0,1000):'';
- if(!question&&!input?.next&&!input?.resume)throw new Error('Tulis pertanyaanmu dulu.');
+ if(!question&&!input?.next&&!input?.resume)throw new Error('Type your question first.');
  // The chat UI schedules an automatic "next" after a gesture. A manual
  // next request can arrive in the same 900 ms window; do not let the second
  // request replace the native watcher that is already waiting for input.
- if((input?.next||input?.resume)&&guideWatcher)throw new Error('Langkah sebelumnya belum selesai.');
+ if((input?.next||input?.resume)&&guideWatcher)throw new Error('The previous step is not finished yet.');
  const resumed=input?.resume?pendingResumeCommand:undefined;
  hideGuide(Boolean(input?.next||input?.resume));const requestVersion=++guideVersion;guideAbort?.abort();const requestAbort=new AbortController();guideAbort=requestAbort;
  if(input?.next&&preloadPromise){try{await preloadPromise;}catch{}}
- if(requestVersion!==guideVersion||requestAbort.signal.aborted){throw new Error('Pertanyaan dibatalkan.');}
+ if(requestVersion!==guideVersion||requestAbort.signal.aborted){throw new Error('Question cancelled.');}
  let context=studentContext;
  let snapshot:any={visibleNames:[],elements:[]};
  let command:any=resumed;
@@ -293,7 +293,7 @@ async function guide(input:any){
  if(command){pendingResumeCommand=undefined;}
  else if(usePreloaded){
   const nextIdx=cachedPlan!.index+1;
-  if(nextIdx>=cachedPlan!.steps.length){cachedPlan!.index=nextIdx;hideGuide(false);chatAnchor=screen.getCursorScreenPoint();if(chat&&!chat.isDestroyed()&&chat.isVisible())sizeChat(chatSize.expanded,chatSize.width,chatSize.height);return {done:true,message:'Kamu sudah sampai di akhir rekaman.'};}
+  if(nextIdx>=cachedPlan!.steps.length){cachedPlan!.index=nextIdx;hideGuide(false);chatAnchor=screen.getCursorScreenPoint();if(chat&&!chat.isDestroyed()&&chat.isVisible())sizeChat(chatSize.expanded,chatSize.width,chatSize.height);return {done:true,message:'You have reached the end of the recording.'};}
   const nextStep=cachedPlan!.steps[nextIdx];
   cachedPlan!.index=nextIdx;
   command={cmdId:randomUUID(),source:'recording',explanation:'',mode:'guide',step:nextStep,say:'',total:cachedPlan!.steps.length};
@@ -305,8 +305,8 @@ async function guide(input:any){
   let afterSeq=input?.next?lastSeq:0;
   for(let skip=0;skip<6;skip++){
    try{command=await guideStream({...(input?.next&&lastRecording?{recordingId:lastRecording}:{}),question:skip===0?question:'',history:conversation.slice(-8),...(lastStepId?{currentStepId:lastStepId}:{}),afterSeq,visibleNames:snapshot.visibleNames||[],visibleElements,activeProcess:context?.process||''},skip===0&&typeof input?.requestId==='string'?input.requestId.slice(0,80):'',requestAbort.signal);}
-   catch(error){if(requestAbort.signal.aborted||requestVersion!==guideVersion)throw new Error('Pertanyaan dibatalkan.');throw error;}
-   if(requestVersion!==guideVersion||requestAbort.signal.aborted){throw new Error('Pertanyaan dibatalkan.');}
+   catch(error){if(requestAbort.signal.aborted||requestVersion!==guideVersion)throw new Error('Question cancelled.');throw error;}
+   if(requestVersion!==guideVersion||requestAbort.signal.aborted){throw new Error('Question cancelled.');}
    if(!input?.next||command.done||!command.step||!isMeaninglessCoarseClick(command.step,inferActivatedTarget(command.step)))break;
    afterSeq=command.step.seq;lastSeq=command.step.seq;lastRecording=command.step.recordingId;lastStepId=command.step.stepId;
   }
@@ -314,7 +314,7 @@ async function guide(input:any){
  if(guideAbort===requestAbort)guideAbort=undefined;
  if(question&&command.explanation){conversation.push({role:'user',content:question},{role:'assistant',content:command.explanation});conversation=conversation.slice(-8);}
  const keep=Boolean(input?.next)&&!command.done&&command.answerMode!=='explain'&&command.answerMode!=='clarify';
- hideGuide(keep);if(command.answerMode==='explain'||command.answerMode==='clarify')return {message:command.explanation,source:command.source,resolved:false,answerMode:command.answerMode};if(command.done){chatAnchor=screen.getCursorScreenPoint();if(chat&&!chat.isDestroyed()&&chat.isVisible())sizeChat(chatSize.expanded,chatSize.width,chatSize.height);return {done:true,message:'Kamu sudah sampai di akhir rekaman.'};}
+ hideGuide(keep);if(command.answerMode==='explain'||command.answerMode==='clarify')return {message:command.explanation,source:command.source,resolved:false,answerMode:command.answerMode};if(command.done){chatAnchor=screen.getCursorScreenPoint();if(chat&&!chat.isDestroyed()&&chat.isVisible())sizeChat(chatSize.expanded,chatSize.width,chatSize.height);return {done:true,message:'You have reached the end of the recording.'};}
  if(!usePreloaded&&command.step?.recordingId){preloadRecordingPlan(command.step.recordingId,context?.process||command.step.window?.process||'',command.step);}
  let target:WindowInfo|undefined=context&&sameApp(command.step.window.process,context.process)?context:undefined;
  let matches:WindowInfo[]=[];
@@ -327,7 +327,7 @@ async function guide(input:any){
  let effectivePointNorm:number[]|null=Array.isArray(command.step.pointNorm)&&command.step.pointNorm.length===2?command.step.pointNorm:null;
  let effectiveBboxNorm:number[]|null=command.step.capture?.details?.bboxNorm||null;
  const inferred=command.step._forcedTarget||(target?inferActivatedTarget(command.step):null);
- let resolution:any=target?await native(['resolve',target.handle,Buffer.from(JSON.stringify(inferred||command.step.target)).toString('base64')]):{resolved:false,reason:matches.length>1?'Ada beberapa jendela aplikasi. Buka jendela yang kamu pakai, lalu tekan Alt+L lagi.':buildLaunchGuidance(command.step.window)};
+ let resolution:any=target?await native(['resolve',target.handle,Buffer.from(JSON.stringify(inferred||command.step.target)).toString('base64')]):{resolved:false,reason:matches.length>1?'Multiple app windows are open. Focus the window you are using, then press Alt+L again.':buildLaunchGuidance(command.step.window)};
  let targetSnapshot=snapshot;
  const ensureTargetSnapshot=async()=>{if(target&&(!Array.isArray(targetSnapshot?.elements)||!targetSnapshot.elements.length||target.handle!==context?.handle)){targetSnapshot=await native(['snapshot',target.handle]).catch(()=>({visibleNames:[],elements:[]}));}return targetSnapshot;};
  if(target&&inferred){
@@ -354,13 +354,13 @@ async function guide(input:any){
  }
  const pageCheck=target&&!resolution.resolved&&isBrowser(command.step.window.process)?browserPageMismatch(command.step.window,target):{mismatch:false,expectedLabel:''};
  if(pageCheck.mismatch){
-  resolution={resolved:false,reason:`Kamu belum di halaman yang sama. Buka ${pageCheck.expectedLabel} di browser dulu, lalu tekan Alt+L lagi.`};
+  resolution={resolved:false,reason:`You are not on the right page yet. Open ${pageCheck.expectedLabel} in your browser first, then press Alt+L again.`};
  }
  const bbox=effectiveBboxNorm;
  const useBbox=!pageCheck.mismatch&&Array.isArray(bbox)&&bbox.length===4&&bbox.every((v:unknown)=>typeof v==='number'&&Number.isFinite(v))&&resolution.windowBounds&&resolution.windowBounds.width>0&&resolution.windowBounds.height>0&&((!resolution.resolved)||(resolution.strategy==='document-viewport'&&command.step.event!=='dragDrop'&&command.step.event!=='scroll'&&(bbox[2]<0.85||bbox[3]<0.85)));
  if(useBbox){const wb=resolution.windowBounds;resolution={resolved:true,strategy:'window-bbox',bounds:{x:wb.x+bbox[0]*wb.width,y:wb.y+bbox[1]*wb.height,width:Math.max(24,bbox[2]*wb.width),height:Math.max(24,bbox[3]*wb.height)}};}
  const clearSay=buildStepInstruction(command.step,inferred,command.say);
- if(resolution.resolved){inGuideSession=true;const b=resolution.bounds;if(![b.x,b.y,b.width,b.height].every(Number.isFinite)||b.width<=0||b.height<=0)throw new Error('Elemen belum bisa ditunjuk.');if(target&&context?.handle!==target.handle){try{await native(['bring-front',target.handle]);}catch{}if(chat&&!chat.isDestroyed()&&chat.isVisible()){chat.setAlwaysOnTop(true,'screen-saver');chat.moveTop();}}const r=screen.screenToDipRect(null,{x:Math.round(b.x),y:Math.round(b.y),width:Math.round(b.width),height:Math.round(b.height)});guidePoint=effectivePointNorm?{x:r.x+r.width*effectivePointNorm[0]-11,y:r.y+r.height*effectivePointNorm[1]-7}:{x:r.x+r.width/2-11,y:r.y+r.height/2-7};setGesture(r,command.step);const stepNum=cachedPlan&&cachedPlan.recordingId===command.step.recordingId?cachedPlan.index+1:Number(command.step?.seq||1);const totalSteps=cachedPlan&&cachedPlan.recordingId===command.step.recordingId?cachedPlan.steps.length:Number(command.total||0);buddyBubble={text:clearSay||command.explanation||'Ikuti kursor biru.',step:stepNum,total:totalSteps};buddyFlip='';sendBuddyBubble(false,false);if(gesturePath){const x1=Math.min(gesturePath.start.x,gesturePath.end.x),y1=Math.min(gesturePath.start.y,gesturePath.end.y);guideAvoidRect={x:x1,y:y1,width:Math.max(44,Math.abs(gesturePath.end.x-gesturePath.start.x)+44),height:Math.max(44,Math.abs(gesturePath.end.y-gesturePath.start.y)+44)};}else{guideAvoidRect={x:guidePoint.x,y:guidePoint.y,width:44,height:44};}if(chat&&!chat.isDestroyed()&&chat.isVisible())sizeChat(chatSize.expanded,chatSize.width,chatSize.height);buddy.setAlwaysOnTop(true,'screen-saver');
+ if(resolution.resolved){inGuideSession=true;const b=resolution.bounds;if(![b.x,b.y,b.width,b.height].every(Number.isFinite)||b.width<=0||b.height<=0)throw new Error('Unable to point at the element yet.');if(target&&context?.handle!==target.handle){try{await native(['bring-front',target.handle]);}catch{}if(chat&&!chat.isDestroyed()&&chat.isVisible()){chat.setAlwaysOnTop(true,'screen-saver');chat.moveTop();}}const r=screen.screenToDipRect(null,{x:Math.round(b.x),y:Math.round(b.y),width:Math.round(b.width),height:Math.round(b.height)});guidePoint=effectivePointNorm?{x:r.x+r.width*effectivePointNorm[0]-11,y:r.y+r.height*effectivePointNorm[1]-7}:{x:r.x+r.width/2-11,y:r.y+r.height/2-7};setGesture(r,command.step);const stepNum=cachedPlan&&cachedPlan.recordingId===command.step.recordingId?cachedPlan.index+1:Number(command.step?.seq||1);const totalSteps=cachedPlan&&cachedPlan.recordingId===command.step.recordingId?cachedPlan.steps.length:Number(command.total||0);buddyBubble={text:clearSay||command.explanation||'Follow the blue cursor.',step:stepNum,total:totalSteps};buddyFlip='';sendBuddyBubble(false,false);if(gesturePath){const x1=Math.min(gesturePath.start.x,gesturePath.end.x),y1=Math.min(gesturePath.start.y,gesturePath.end.y);guideAvoidRect={x:x1,y:y1,width:Math.max(44,Math.abs(gesturePath.end.x-gesturePath.start.x)+44),height:Math.max(44,Math.abs(gesturePath.end.y-gesturePath.start.y)+44)};}else{guideAvoidRect={x:guidePoint.x,y:guidePoint.y,width:44,height:44};}if(chat&&!chat.isDestroyed()&&chat.isVisible())sizeChat(chatSize.expanded,chatSize.width,chatSize.height);buddy.setAlwaysOnTop(true,'screen-saver');
    // Do not expose the guide until the native hook has installed its
    // low-level listener. The promise resolves on the native `ready` event,
    // while the child continues watching in the background until the gesture
@@ -380,7 +380,7 @@ app.whenReady().then(async()=>{
  try{const p=path.join(app.getPath('userData'),'membership.enc');if(existsSync(p)&&safeStorage.isEncryptionAvailable())session=JSON.parse(decryptLocal(readFileSync(p)));}catch{}
  if(!safeStorage.isEncryptionAvailable())throw new Error('Encrypted local storage is unavailable');
  journal=new RecorderStore(path.join(app.getPath('userData'),'recorder.enc'),s=>storage.encrypt(s),b=>decryptLocal(b));
- try{const saved=journal.load();if(saved&&session?.role==='assistant'&&saved.groupId===session.group.groupId){recordingId=saved.recordingId;queue=saved.queue;recordedEvents=saved.events||saved.queue.filter((e:any)=>!e.enrichment);captured=saved.captured;uploaded=saved.uploaded;recordElapsedMs=saved.elapsedMs;stopRequested=saved.stopRequested;if(recordingId)recordError='Rekaman dipulihkan. Lanjutkan saat siap.';}}catch{recordError='Rekaman lokal tidak dapat dibaca.';}
+ try{const saved=journal.load();if(saved&&session?.role==='assistant'&&saved.groupId===session.group.groupId){recordingId=saved.recordingId;queue=saved.queue;recordedEvents=saved.events||saved.queue.filter((e:any)=>!e.enrichment);captured=saved.captured;uploaded=saved.uploaded;recordElapsedMs=saved.elapsedMs;stopRequested=saved.stopRequested;if(recordingId)recordError='Recording recovered. Resume when ready.';}}catch{recordError='Local recording could not be read.';}
  try{const value=JSON.parse(readFileSync(path.join(app.getPath('userData'),'cursor.json'),'utf8'));if(/^#[0-9a-fA-F]{6}$/.test(value.color)&&['arrow','triangle','diamond'].includes(value.shape))cursorAppearance=value;}catch{}
  const shared={icon:path.join(dir,'ui/logo-mark.png'),frame:false,show:false,webPreferences};
  panel=new BrowserWindow({...shared,width:500,height:640,resizable:false,backgroundColor:'#f7f8fa'});
@@ -392,18 +392,18 @@ app.whenReady().then(async()=>{
  for(const w of [panel,toolbar,chat])w.on('close',e=>{if(!quitting){e.preventDefault();w.hide();}});
  const handle=(name:string,allowed:()=>BrowserWindow[],fn:(input:any)=>unknown)=>ipcMain.handle(name,async(e,input)=>{if(!allowed().some(w=>w.webContents===e.sender)||e.senderFrame!==e.sender.mainFrame)throw new Error('Invalid sender');return fn(input);});
  const all=()=>[panel,toolbar,chat],manage=()=>[panel,toolbar];
- handle('lab:cursor',()=>[panel,buddy],()=>cursorAppearance);handle('lab:set-cursor',()=>[panel],value=>{if(!value||!/^#[0-9a-fA-F]{6}$/.test(value.color)||!['arrow','triangle','diamond'].includes(value.shape))throw new Error('Pilihan cursor tidak valid.');cursorAppearance={color:value.color,shape:value.shape};writeFileSync(path.join(app.getPath('userData'),'cursor.json'),JSON.stringify(cursorAppearance),'utf8');buddy.webContents.send('lab:cursor',cursorAppearance);return cursorAppearance;});
- handle('lab:choose-import',()=>[panel],()=>previewRecording());handle('lab:confirm-import',()=>[panel],async()=>{if(!pendingFile)throw new Error('Pilih rekaman dahulu.');await importRecording(pendingFile);pendingFile=undefined;importPreview=null;showManagement();update();return state();});
- handle('lab:management',()=>[panel],management);handle('lab:recordings',()=>[panel],()=>listRecordings());handle('lab:delete-recording',()=>[panel],fileName=>{if(typeof fileName!=='string'||path.basename(fileName)!==fileName||!fileName.toLowerCase().endsWith('.lighthouse'))throw new Error('Nama file rekaman tidak valid.');const file=path.join(recordingsDirectory(),fileName);if(!existsSync(file))throw new Error('Rekaman tidak ditemukan.');unlinkSync(file);return listRecordings();});handle('lab:preview-recording',()=>[panel],fileName=>{if(typeof fileName!=='string'||path.basename(fileName)!==fileName)throw new Error('Nama file rekaman tidak valid.');return previewRecording(path.join(recordingsDirectory(),fileName));});handle('lab:import',()=>[panel],()=>importRecording());handle('lab:open-recordings',manage,()=>shell.openPath(recordingsDirectory()));handle('lab:shortcuts',all,()=>shortcutRows);
- handle('lab:state',all,state);handle('lab:check-update',all,checkForUpdate);handle('lab:install-update',()=>[panel],installUpdate);handle('lab:open-update',()=>[panel],async()=>{if(recordingId)throw new Error('Selesaikan rekaman sebelum upgrade.');await shell.openExternal('https://github.com/LightHoouse/LightHouse-App/releases/latest');});handle('lab:group',all,()=>api('/v1/group'));
- handle('lab:create',()=>[panel],async input=>{if(session)throw new Error('Keluar dari group sebelumnya dulu.');session=await api('/v1/groups',{...input,device:deviceInfo()});save();syncRole();return state();});
- handle('lab:join',()=>[panel],async input=>{if(session)throw new Error('Keluar dari group sebelumnya dulu.');session=await api('/v1/join',{...input,device:deviceInfo()});save();lastSeq=0;lastRecording='';cachedPlan=undefined;preloadPromise=undefined;syncRole();return state();});
+ handle('lab:cursor',()=>[panel,buddy],()=>cursorAppearance);handle('lab:set-cursor',()=>[panel],value=>{if(!value||!/^#[0-9a-fA-F]{6}$/.test(value.color)||!['arrow','triangle','diamond'].includes(value.shape))throw new Error('Invalid cursor option.');cursorAppearance={color:value.color,shape:value.shape};writeFileSync(path.join(app.getPath('userData'),'cursor.json'),JSON.stringify(cursorAppearance),'utf8');buddy.webContents.send('lab:cursor',cursorAppearance);return cursorAppearance;});
+ handle('lab:choose-import',()=>[panel],()=>previewRecording());handle('lab:confirm-import',()=>[panel],async()=>{if(!pendingFile)throw new Error('Choose a recording first.');await importRecording(pendingFile);pendingFile=undefined;importPreview=null;showManagement();update();return state();});
+ handle('lab:management',()=>[panel],management);handle('lab:recordings',()=>[panel],()=>listRecordings());handle('lab:delete-recording',()=>[panel],fileName=>{if(typeof fileName!=='string'||path.basename(fileName)!==fileName||!fileName.toLowerCase().endsWith('.lighthouse'))throw new Error('Invalid recording filename.');const file=path.join(recordingsDirectory(),fileName);if(!existsSync(file))throw new Error('Recording not found.');unlinkSync(file);return listRecordings();});handle('lab:preview-recording',()=>[panel],fileName=>{if(typeof fileName!=='string'||path.basename(fileName)!==fileName)throw new Error('Invalid recording filename.');return previewRecording(path.join(recordingsDirectory(),fileName));});handle('lab:import',()=>[panel],()=>importRecording());handle('lab:open-recordings',manage,()=>shell.openPath(recordingsDirectory()));handle('lab:shortcuts',all,()=>shortcutRows);
+ handle('lab:state',all,state);handle('lab:check-update',all,checkForUpdate);handle('lab:install-update',()=>[panel],installUpdate);handle('lab:open-update',()=>[panel],async()=>{if(recordingId)throw new Error('Finish the recording before upgrading.');await shell.openExternal('https://github.com/LightHoouse/LightHouse-App/releases/latest');});handle('lab:group',all,()=>api('/v1/group'));
+ handle('lab:create',()=>[panel],async input=>{if(session)throw new Error('Leave your current group first.');session=await api('/v1/groups',{...input,device:deviceInfo()});save();syncRole();return state();});
+ handle('lab:join',()=>[panel],async input=>{if(session)throw new Error('Leave your current group first.');session=await api('/v1/join',{...input,device:deviceInfo()});save();lastSeq=0;lastRecording='';cachedPlan=undefined;preloadPromise=undefined;syncRole();return state();});
  handle('lab:leave',manage,async()=>{if(recordingId)await stop();try{await api('/v1/leave',{});}catch{}session=undefined;conversation=[];lastStepId='';cachedPlan=undefined;preloadPromise=undefined;save();syncRole();return state();});
  handle('lab:close',manage,async()=>{if(recordingId)await stop();await api('/v1/group/close',{});session=undefined;conversation=[];lastStepId='';cachedPlan=undefined;preloadPromise=undefined;save();syncRole();return state();});
  handle('lab:settings',manage,input=>api('/v1/group/settings',input));
  handle('lab:copy',manage,()=>{if(session)clipboard.writeText(session.group.code);});
  handle('lab:record',()=>[toolbar],record);handle('lab:pause',()=>[toolbar],async()=>{await pause();return state();});handle('lab:set-display',manage,id=>{if(typeof id==='string'&&(id==='all'||id==='primary'||availableDisplays().some(d=>d.id===id))){selectedDisplayId=id;update();}return state();});
- handle('lab:resume',()=>[toolbar],async()=>{if(stopRequested)throw new Error('Sesi sedang diselesaikan. Tunggu sinkronisasi.');if(!recordingId||recording)throw new Error('Tidak ada rekaman yang dijeda.');await startRecorder();return state();});
+ handle('lab:resume',()=>[toolbar],async()=>{if(stopRequested)throw new Error('Session is finishing. Waiting for sync.');if(!recordingId||recording)throw new Error('No paused recording.');await startRecorder();return state();});
  handle('lab:stop',()=>[toolbar],async()=>{await stop();showManagement();return state();});
  handle('lab:chat-size',()=>[chat],input=>sizeChat(input?.expanded===true,Number.isFinite(input?.width)?input.width:116,Number.isFinite(input?.height)?input.height:180));
  handle('lab:guide',()=>[chat],guide);handle('lab:open-chat',()=>[panel],()=>openChat());handle('lab:hide-chat',()=>[chat],hideChat);
@@ -412,7 +412,7 @@ app.whenReady().then(async()=>{
  const work=screen.getPrimaryDisplay().workArea;toolbar.setPosition(Math.round(work.x+(work.width-400)/2),work.y+18);
  tray=new Tray(nativeImage.createFromPath(path.join(dir,'ui/tray.png')));tray.on('click',()=>{if(session?.role==='assistant')toolbar.show();else showPanel();});
  syncRole();
- const openedFile=fileArgument(process.argv);if(openedFile)void previewRecording(openedFile).catch(e=>dialog.showErrorBox('Rekaman tidak dapat dibuka',e.message));
+ const openedFile=fileArgument(process.argv);if(openedFile)void previewRecording(openedFile).catch(e=>dialog.showErrorBox('Unable to open recording',e.message));
  setInterval(()=>{if(session?.role==='assistant')void management().catch(()=>{});},30000).unref();
  setInterval(()=>{if(recordingId&&!upload){persistRecorder();if(stopRequested)void stop().catch(()=>{});else if(queue.length)void flush().catch(()=>{});}},5000).unref();
  setInterval(()=>{

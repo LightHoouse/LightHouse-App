@@ -407,7 +407,7 @@ class Bridge {
     string strategy;var found=Locate(DecodeTarget(data),out strategy);
     Rect wr;bool hasWr=GetWindowRect(Window,out wr);
     object winBounds=hasWr?new {x=wr.left,y=wr.top,width=wr.right-wr.left,height=wr.bottom-wr.top}:null;
-    if(found==null){Write(new {resolved=false,reason="Target tidak terlihat atau ambigu.",windowBounds=winBounds});return;}
+    if(found==null){Write(new {resolved=false,reason="Target is not visible or is ambiguous.",windowBounds=winBounds});return;}
     var r=found.Current.BoundingRectangle;
     Write(new {resolved=true,strategy=strategy,bounds=new {x=r.X,y=r.Y,width=r.Width,height=r.Height},windowBounds=winBounds});
   }
@@ -577,6 +577,6 @@ class Bridge {
       else if(args[0]=="snapshot") {Write(State(Window));return;
 
       }
-    } catch {Write(new {kind="error",error="Jendela tidak dapat dibaca. Pilih ulang jendela aplikasi yang didukung."});Environment.ExitCode=1;}
+    } catch {Write(new {kind="error",error="Unable to read window. Please re-select a supported application window."});Environment.ExitCode=1;}
   }
 }

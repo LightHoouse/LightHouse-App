@@ -69,9 +69,9 @@ test('buildStepInstruction replaces coarse Paint Window wording with clear tool 
     buildStepInstruction(
       { event: 'click', target: { controlType: 'Window', name: 'Untitled - Paint' } },
       { automationId: '', name: 'Polygon', controlType: 'Button' },
-      'Klik Untitled - Paint.',
+      'Click Untitled - Paint.',
     ),
-    'Pilih Polygon.',
+    'Select Polygon.',
   );
   assert.equal(
     buildStepInstruction(
@@ -81,25 +81,25 @@ test('buildStepInstruction replaces coarse Paint Window wording with clear tool 
         capture: { preState: { elements: [{ role: 'Button', name: 'Rectangle', selected: true }] } },
       },
       null,
-      'Drag pada Untitled - Paint.',
+      'Drag on Untitled - Paint.',
     ),
-    'Tarik di kanvas untuk menggambar Rectangle mengikuti arah kursor biru.',
+    'Drag on the canvas to draw Rectangle following the blue cursor.',
   );
   assert.equal(
     buildStepInstruction(
       { event: 'keypress', modifiers: ['Control'], key: 'Z', target: { controlType: 'Pane', name: '' } },
       null,
-      'Gunakan shortcut pada scrollViewer.',
+      'Use shortcut on scrollViewer.',
     ),
-    'Tekan Control + Z.',
+    'Press Control + Z.',
   );
   assert.equal(
     buildStepInstruction(
-      { event: 'click', target: { controlType: 'Button', name: 'Simpan' } },
+      { event: 'click', target: { controlType: 'Button', name: 'Save' } },
       null,
       '',
     ),
-    'Klik Simpan.',
+    'Click Save.',
   );
   assert.equal(
     buildStepInstruction(
@@ -107,7 +107,7 @@ test('buildStepInstruction replaces coarse Paint Window wording with clear tool 
       null,
       '',
     ),
-    'Scroll ke bawah mengikuti arah kursor biru.',
+    'Scroll down following the blue cursor.',
   );
 });
 
@@ -155,7 +155,7 @@ test('normalizeStepFlow reproduces exact 4 Paint shapes (Rectangle, Rounded rect
 test('friendlyAppName, buildLaunchGuidance, and browserPageMismatch handle unopened apps and wrong tabs', () => {
   assert.equal(friendlyAppName('mspaint'), 'Paint');
   assert.equal(friendlyAppName('Code.exe'), 'VS Code');
-  assert.match(buildLaunchGuidance({ process: 'mspaint', title: 'Untitled - Paint' }), /Paint belum terbuka.*Alt\+L/);
+  assert.match(buildLaunchGuidance({ process: 'mspaint', title: 'Untitled - Paint' }), /Paint is not open yet.*Alt\+L/);
   assert.match(buildLaunchGuidance({ process: 'chrome', title: 'Login - Google Chrome', url: 'http://localhost:3000/login' }), /localhost:3000\/login/);
   assert.equal(
     browserPageMismatch({ title: 'Login App - Google Chrome', url: 'http://localhost:3000/login' }, { title: 'New Tab - Brave' }).mismatch,

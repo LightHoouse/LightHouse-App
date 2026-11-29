@@ -29,7 +29,7 @@ function message(text, kind) {
   row.textContent = plain(text); $('messages').append(row); scrollBottom(); return row;
 }
 function targetHint(result) {
-  return result.event === 'dragDrop' ? 'Tekan, tahan, lalu tarik mengikuti kursor biru' : result.event === 'keypress' ? 'Tekan ' + result.shortcut : result.event === 'scroll' ? (result.shortcut ? result.shortcut + ' + scroll mengikuti kursor biru' : 'Scroll mengikuti arah kursor biru') : 'Klik target yang ditunjuk kursor biru';
+  return result.event === 'dragDrop' ? 'Press, hold, and drag along the blue cursor' : result.event === 'keypress' ? 'Press ' + result.shortcut : result.event === 'scroll' ? (result.shortcut ? result.shortcut + ' + scroll along the blue cursor' : 'Scroll in the direction of the blue cursor') : 'Click the target pointed to by the blue cursor';
 }
 async function advanceStep(resume = false) {
   clearAutoNext();
@@ -39,14 +39,14 @@ async function advanceStep(resume = false) {
     const guided = await api.guide(resume ? {resume: true} : {next: true});
     if (guided && guided.done) {
       setGuiding(false);
-      message('Selesai! Semua langkah dari asisten sudah diikuti.', 'assistant');
+      message('Done! You have completed all steps from the assistant.', 'assistant');
     } else if (guided && guided.resolved) {
       setGuiding(true);
-      const row = message(guided.instruction || guided.message || 'Ikuti kursor biru untuk langkah berikutnya.', 'assistant');
+      const row = message(guided.instruction || guided.message || 'Follow the blue cursor for the next step.', 'assistant');
       const label = document.createElement('span'); label.className = 'target-found'; label.textContent = targetHint(guided); row.append(label);
     } else if (guided && guided.reason) {
       setGuiding(false);
-      const row = message(guided.instruction || guided.message || 'Lanjutkan langkah berikutnya.', 'assistant');
+      const row = message(guided.instruction || guided.message || 'Continue to the next step.', 'assistant');
       const note = document.createElement('div'); note.className = 'response-note'; note.textContent = guided.reason; row.append(note);
     } else {
       setGuiding(false);
@@ -63,7 +63,7 @@ async function ask() {
   const question = $('question').value.trim(); if (busy || !question) return;
   busy = true; $('send').disabled = true; document.body.classList.remove('compact');
   message(question, 'user'); $('question').value = '';
-  const pending = message('', 'assistant pending');pending.setAttribute('aria-label','Lighthouse sedang berpikir');const dots=document.createElement('span');dots.className='thinking-dots';dots.setAttribute('aria-hidden','true');for(let i=0;i<3;i++)dots.append(document.createElement('i'));pending.append(dots);
+  const pending = message('', 'assistant pending');pending.setAttribute('aria-label','Lighthouse is thinking');const dots=document.createElement('span');dots.className='thinking-dots';dots.setAttribute('aria-hidden','true');for(let i=0;i<3;i++)dots.append(document.createElement('i'));pending.append(dots);
   const requestId = crypto.randomUUID(); activeRequest = {requestId, pending, text:''};
   try {
     await fit();
@@ -124,6 +124,6 @@ api.onChatOpen(state=>{setGuiding(false);document.body.classList.toggle('compact
 window.addEventListener('focus',()=>{if(!document.body.classList.contains('guiding'))$('question').focus();});
 document.fonts.ready.then(fit);
 
-api.onTarget(event=>{const label=[...document.querySelectorAll('.target-found')].at(-1);if(event.status==='app-ready'){if(label)label.textContent='Aplikasi / halaman sudah terbuka, melanjutkan...';scrollBottom();clearAutoNext();autoNextTimer=setTimeout(()=>{void advanceStep(true);},250);return;}if(label)label.textContent=event.status==='clicked'?'Target sudah diklik':event.status==='gesture'?'Gerakan sudah teramati':'Target berubah. Tanya lagi untuk menunjuk ulang.';scrollBottom();if(event.status==='clicked'||event.status==='gesture'){clearAutoNext();autoNextTimer=setTimeout(()=>{void advanceStep(false);},180);}else{setGuiding(false);void fit();}});
+api.onTarget(event=>{const label=[...document.querySelectorAll('.target-found')].at(-1);if(event.status==='app-ready'){if(label)label.textContent='App / page is open, continuing...';scrollBottom();clearAutoNext();autoNextTimer=setTimeout(()=>{void advanceStep(true);},250);return;}if(label)label.textContent=event.status==='clicked'?'Target clicked':event.status==='gesture'?'Gesture observed':'Target changed. Ask again to re-locate.';scrollBottom();if(event.status==='clicked'||event.status==='gesture'){clearAutoNext();autoNextTimer=setTimeout(()=>{void advanceStep(false);},180);}else{setGuiding(false);void fit();}});
 
 api.onPlacement(position=>{document.body.classList.toggle('above',position.above);document.body.classList.toggle('left',position.left);});

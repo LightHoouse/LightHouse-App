@@ -23,6 +23,6 @@ window.lighthouse?.onMarker?.((data) => {
     el('circle', { class: 'pt-end-ring', cx: ex, cy: ey, r: 10 }),
     el('circle', { class: 'pt-end-core', cx: ex, cy: ey, r: 3.5 }),
   );
-  addBadge(sx, sy - 20, 'Mulai');
-  addBadge(ex, ey + 22, 'Akhir');
+  addBadge(sx, sy - 20, 'Start');
+  addBadge(ex, ey + 22, 'End');
 });
