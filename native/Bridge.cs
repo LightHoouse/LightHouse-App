@@ -26,6 +26,7 @@ class Bridge {
   [StructLayout(LayoutKind.Sequential)] struct MouseData {public Point point;public uint mouseData,flags,time;public UIntPtr extra;}
   [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb,IntPtr p);
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
   [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h,StringBuilder s,int n);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint p);
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
@@ -51,13 +52,17 @@ class Bridge {
   static HookProc Callback=OnMouse;
   static HookProc KeyCallback=OnKey;
   static bool ShortcutDown,ScrollUpDown,ScrollDownDown;
+  static volatile bool CanScrollChat;
+  static readonly InputQueue<Tuple<int,IntPtr>> HotkeyEvents=new InputQueue<Tuple<int,IntPtr>>();
+  static readonly AutoResetEvent HotkeySignal=new AutoResetEvent(false);
   static InputQueue<Tuple<int,MouseData,IntPtr,string[]>> Pending=new InputQueue<Tuple<int,MouseData,IntPtr,string[]>>();
   static Tuple<int,MouseData,IntPtr,string[]> Pressed;
   static bool MouseHeld;
   static long LastMove;
   static List<Point> Stroke=new List<Point>();
   static InputQueue<Tuple<IntPtr,string,string[]>> Shortcuts=new InputQueue<Tuple<IntPtr,string,string[]>>();
-  static string[] Modifiers(){var list=new List<string>();if((GetAsyncKeyState(17)&0x8000)!=0)list.Add("Control");if((GetAsyncKeyState(16)&0x8000)!=0)list.Add("Shift");if((GetAsyncKeyState(18)&0x8000)!=0)list.Add("Alt");if((GetAsyncKeyState(32)&0x8000)!=0)list.Add("Space");return list.ToArray();}
+  static bool Down(int key){return (GetAsyncKeyState(key)&0x8000)!=0;}
+  static string[] Modifiers(){var list=new List<string>();if(Down(17))list.Add("Control");if(Down(16))list.Add("Shift");if(Down(18))list.Add("Alt");if(Down(91)||Down(92))list.Add("Meta");if(Down(32))list.Add("Space");return list.ToArray();}
   static bool RecordAll;
   static bool HasDisplayBounds;
   static int DisplayX,DisplayY,DisplayW,DisplayH;
@@ -80,14 +85,17 @@ class Bridge {
     return best;
   }
   static Dictionary<string,object> State(IntPtr h){
+    if(!Allowed(h))throw new InvalidOperationException("Window is outside capture scope.");
     var names=new List<string>();var elements=new List<object>();
     var rootEl=AutomationElement.FromHandle(h);
     var root=rootEl.Current.BoundingRectangle;
     var scopeEl=rootEl;
     bool browser=IsBrowserProcess(ProcessName(h));
     try{if(browser){var doc=BestDocument(rootEl);if(doc!=null)scopeEl=doc;}}catch{}
-    foreach(AutomationElement e in VisibleControls(scopeEl)){
-      try{var c=e.Current;if(c.IsOffscreen||c.IsPassword||!SnapshotControl(c.ControlType)||(browser&&c.ControlType==ControlType.ListItem))continue;
+    var cache=new CacheRequest();
+    foreach(var property in new[]{AutomationElement.IsOffscreenProperty,AutomationElement.IsPasswordProperty,AutomationElement.ControlTypeProperty,AutomationElement.NameProperty,AutomationElement.BoundingRectangleProperty,AutomationElement.AutomationIdProperty,AutomationElement.IsEnabledProperty})cache.Add(property);
+    foreach(AutomationElement e in VisibleControls(scopeEl,false,800,cache)){
+      try{var c=e.Cached;if(c.IsOffscreen||c.IsPassword||!SnapshotControl(c.ControlType)||(browser&&c.ControlType==ControlType.ListItem))continue;
         string name=Label(c.Name);if(name!=""&&!names.Contains(name))names.Add(name);
         var b=c.BoundingRectangle;object bounds=null;if(root.Width>0&&root.Height>0&&b.Width>0&&b.Height>0)bounds=new double[]{Math.Max(0,Math.Min(1,(b.X-root.X)/root.Width)),Math.Max(0,Math.Min(1,(b.Y-root.Y)/root.Height)),Math.Max(0,Math.Min(1,b.Width/root.Width)),Math.Max(0,Math.Min(1,b.Height/root.Height))};
         object value;bool? selected=null,checkedValue=null,expanded=null;
@@ -141,19 +149,19 @@ class Bridge {
     VerCache[p]=ver;
     return ver;
   }
-  static IEnumerable<AutomationElement> VisibleControls(AutomationElement root,bool skipDocuments=false,int limit=800){
+  static IEnumerable<AutomationElement> VisibleControls(AutomationElement root,bool skipDocuments=false,int limit=800,CacheRequest cache=null){
     var walker=TreeWalker.ControlViewWalker;
     var remaining=new Stack<AutomationElement>();
-    var next=walker.GetFirstChild(root);
+    var next=cache==null?walker.GetFirstChild(root):walker.GetFirstChild(root,cache);
     while(limit-- > 0&&(next!=null||remaining.Count>0)){
       if(next==null)next=remaining.Pop();
       var element=next;
-      next=walker.GetNextSibling(element);
-      var c=element.Current;
+      next=cache==null?walker.GetNextSibling(element):walker.GetNextSibling(element,cache);
+      var c=cache==null?element.Current:element.Cached;
       if(c.IsOffscreen)continue;
       yield return element;
       if(skipDocuments&&c.ControlType==ControlType.Document)continue;
-      var child=walker.GetFirstChild(element);
+      var child=cache==null?walker.GetFirstChild(element):walker.GetFirstChild(element,cache);
       if(child!=null){if(next!=null)remaining.Push(next);next=child;}
     }
   }
@@ -180,7 +188,7 @@ class Bridge {
     }catch{}
     return null;
   }
-  static readonly Regex SensitiveText=new Regex(@"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}|\b[A-Za-z0-9_-]{32,}\b|[A-Z]:\\Users\\[^\\\s]+",RegexOptions.IgnoreCase);
+  static readonly Regex SensitiveText=new Regex(@"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}|\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b|\b[A-Za-z0-9_-]{32,}\b|\b(?:\d[ -]?){10,19}\b|[A-Z]:\\Users\\[^\\\s]+",RegexOptions.IgnoreCase);
   static double Unit(double number){return Math.Max(0,Math.Min(1,number));}
   static string Clip(string text,int max){text=text??"";return text.Length<=max?text:text.Substring(0,max);}
   static string Label(string text,int max=300){return Clip(SensitiveText.Replace(text??"","[redacted]"),max);}
@@ -191,7 +199,7 @@ class Bridge {
       type==ControlType.Slider||type==ControlType.ListItem||type==ControlType.ToolBar;
   }
   static void Write(object value){Console.WriteLine(Json.Serialize(value));Console.Out.Flush();}
-  static bool Allowed(IntPtr h){try{string p=ProcessName(h).ToLowerInvariant();return h!=IntPtr.Zero&&IsWindowVisible(h)&&!Regex.IsMatch(p,@"^(lighthouse|electron|lighthousebridge|1password|bitwarden|keepass.*|credentialuibroker|logiidentity|dashlane)$")&&(!IsBrowserProcess(p)||!Regex.IsMatch(Title(h),@"\b(incognito|inprivate|private browsing|penyamaran|gmail|outlook|proton mail|whatsapp|1password|bitwarden)\b",RegexOptions.IgnoreCase));}catch{return false;}}
+  static bool Allowed(IntPtr h){try{string p=ProcessName(h).ToLowerInvariant();return h!=IntPtr.Zero&&IsWindowVisible(h)&&!Regex.IsMatch(p,@"^(lighthouse|electron|lighthousebridge|1password|bitwarden|keepass.*|credentialuibroker|logiidentity|dashlane|outlook|olk|slack|whatsapp)$")&&(!IsBrowserProcess(p)||!Regex.IsMatch(Title(h),@"\b(incognito|inprivate|private browsing|penyamaran|gmail|outlook|proton mail|slack|whatsapp|internet banking|1password|bitwarden|sign in|log in)\b",RegexOptions.IgnoreCase));}catch{return false;}}
   static bool ChatVisible(){bool visible=false;EnumWindows((h,p)=>{try{if(IsWindowVisible(h)&&Title(h)=="Lighthouse Chat"){visible=true;return false;}}catch{}return true;},IntPtr.Zero);return visible;}
   static bool ChatFocused(){try{return Title(GetForegroundWindow())=="Lighthouse Chat";}catch{return false;}}
   // The chat and helper windows are transparent/pass-through overlays. Windows
@@ -224,7 +232,7 @@ class Bridge {
     return new Dictionary<string,object>{{"automationId",Clip(c.AutomationId,300)},{"name",(name??"").Substring(0,Math.Min(300,(name??"").Length))},{"controlType",c.ControlType.ProgrammaticName.Replace("ControlType.","")}};
   }
   static void Emit(string kind,AutomationElement e,string direction,object motion=null,int scrollDelta=0,string key=null,string[] modifiers=null,string button="left",double[] pointNorm=null) {
-    if(e==null || !InWindow(e))return;
+    if(e==null||!Allowed(Window)||!InWindow(e))return;
     var t=Target(e);
     if((string)t["automationId"]=="" && (string)t["name"]=="" && (string)t["controlType"]=="Document"){t["automationId"]="__document__";t["name"]="Canvas";}
     if((string)t["automationId"]=="" && (string)t["name"]=="" && (string)t["controlType"]!="Edit")return;
@@ -289,19 +297,19 @@ class Bridge {
       int key=Marshal.ReadInt32(data),m=message.ToInt32();
       bool down=m==0x100||m==0x104,up=m==0x101||m==0x105,alt=(GetAsyncKeyState(0x12)&0x8000)!=0&&(GetAsyncKeyState(0x11)&0x8000)==0;
       if((key==0x26||key==0x28)&&(alt||ScrollUpDown||ScrollDownDown)) {
-        bool chat=alt&&ChatVisible()&&!ChatFocused();
+        bool chat=alt&&CanScrollChat;
         if(key==0x26) {
-          if(down&&alt&&chat&&!ScrollUpDown){ScrollUpDown=true;Write(new {kind="chat-scroll",direction="up"});}
+          if(down&&alt&&chat&&!ScrollUpDown){ScrollUpDown=true;QueueHotkey(-1,IntPtr.Zero);}
           if(up){bool was=ScrollUpDown;ScrollUpDown=false;if((alt&&chat)||was)return new IntPtr(1);}
         } else {
-          if(down&&alt&&chat&&!ScrollDownDown){ScrollDownDown=true;Write(new {kind="chat-scroll",direction="down"});}
+          if(down&&alt&&chat&&!ScrollDownDown){ScrollDownDown=true;QueueHotkey(1,IntPtr.Zero);}
           if(up){bool was=ScrollDownDown;ScrollDownDown=false;if((alt&&chat)||was)return new IntPtr(1);}
         }
         if(down&&alt&&chat)return new IntPtr(1);
       }
       if(key==0x4C) {
         if(down&&alt) {
-          if(!ShortcutDown){ShortcutDown=true;AllowSetForegroundWindow(-1);var h=GetForegroundWindow();Write(new {kind="hotkey",context=Allowed(h)?new {handle=h.ToInt64().ToString(),title=Label(Title(h)),process=ProcessName(h)}:null});}
+          if(!ShortcutDown){ShortcutDown=true;AllowSetForegroundWindow(-1);QueueHotkey(0,GetForegroundWindow());}
           return new IntPtr(1);
         }
         if(up&&ShortcutDown){ShortcutDown=false;return new IntPtr(1);}
@@ -309,14 +317,45 @@ class Bridge {
     }
     return CallNextHookEx(Hook,code,message,data);
   }
+  static void QueueHotkey(int scroll,IntPtr foreground){
+    if(HotkeyEvents.Count>=32)return;
+    HotkeyEvents.Enqueue(Tuple.Create(scroll,foreground));HotkeySignal.Set();
+  }
+  static void HotkeyWorker(){
+    while(true){
+      HotkeySignal.WaitOne(200);
+      CanScrollChat=ChatVisible()&&!ChatFocused();
+      while(HotkeyEvents.Count>0){
+        var item=HotkeyEvents.Dequeue();var h=item.Item2;
+        if(item.Item1==0){
+          object context=null;
+          try{if(Allowed(h))context=new {handle=h.ToInt64().ToString(),title=Label(Title(h)),process=ProcessName(h)};}catch{}
+          Write(new {kind="hotkey",context=context});
+        }
+        else if(CanScrollChat)Write(new {kind="chat-scroll",direction=item.Item1<0?"up":"down"});
+      }
+    }
+  }
+  static string ShortcutName(int key,bool command){
+    if(key>=112&&key<=123)return "F"+(key-111);
+    if(command&&((key>=65&&key<=90)||(key>=48&&key<=57)))return ((char)key).ToString();
+    switch(key){
+      case 46:return "Delete";case 27:return "Escape";case 9:return "Tab";case 13:return "Enter";
+      case 33:return "PageUp";case 34:return "PageDown";case 35:return "End";case 36:return "Home";
+      case 37:return "ArrowLeft";case 38:return "ArrowUp";case 39:return "ArrowRight";case 40:return "ArrowDown";
+      case 107:case 187:return command?"Plus":null;
+      case 109:case 189:return command?"Minus":null;
+      default:return null;
+    }
+  }
   static IntPtr OnRecordKey(int code,IntPtr message,IntPtr data){
     if(code>=0&&!StopRequested&&(message.ToInt32()==0x100||message.ToInt32()==0x104)){
       int key=Marshal.ReadInt32(data);var h=GetForegroundWindow();
       if((RecordAll?(Allowed(h)&&WindowInSelectedDisplay(h)):h==Window)&&Shortcuts.Count<50){
         bool ctrl=(GetAsyncKeyState(17)&0x8000)!=0,alt=(GetAsyncKeyState(18)&0x8000)!=0;
-        bool command=(ctrl||alt)&&!(ctrl&&(GetAsyncKeyState(165)&0x8000)!=0);
+        bool command=(ctrl||alt||Down(91)||Down(92))&&!(ctrl&&Down(165));
         bool ownShortcut=alt&&!ctrl&&(key==71||key==72||key==76||((GetAsyncKeyState(16)&0x8000)!=0&&(key==82||key==83||key==79||key==75)));
-        string keyName=key==46?"Delete":key==27?"Escape":key==9?"Tab":key==13?"Enter":key>=112&&key<=123?"F"+(key-111):command&&key>=65&&key<=90?((char)key).ToString():null;
+        string keyName=ShortcutName(key,command);
         if(!ownShortcut&&keyName!=null)Shortcuts.Enqueue(Tuple.Create(h,keyName,Modifiers()));
       }
       bool altGrTyping=(GetAsyncKeyState(17)&0x8000)!=0&&(GetAsyncKeyState(165)&0x8000)!=0;
@@ -335,6 +374,7 @@ class Bridge {
     new Thread(()=>{Console.ReadLine();StopRequested=true;}){IsBackground=true}.Start();
     var worker=new Thread(()=>{
     var timer=new System.Windows.Forms.Timer();timer.Interval=30;long lastSnapshot=0;
+    IntPtr observedWindow=IntPtr.Zero;
     timer.Tick+=(s,a)=>{
       try {
         long tick=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -421,9 +461,18 @@ class Bridge {
         for(int i=Enrich.Count-1;i>=0;i--){var item=Enrich[i];if(tick>=item.Item1||StopRequested){try{((Dictionary<string,object>)item.Item3["capture"])["postState"]=State(item.Item2);Write(new {kind="enrichment",step=item.Item3});}catch{}Enrich.RemoveAt(i);}}
         if(StopRequested){Application.ExitThread();return;}
         var foreground=GetForegroundWindow();
-        if(RecordAll?Allowed(foreground):foreground==Window) {
+        var observed=(RecordAll?Allowed(foreground):foreground==Window)?foreground:IntPtr.Zero;
+        if(observed!=observedWindow){
+          observedWindow=observed;
+          Write(new {kind="recording-scope",process=observed!=IntPtr.Zero?ProcessName(observed):""});
+        }
+        if(observed!=IntPtr.Zero) {
           if(RecordAll)Window=foreground;
-          if(tick-lastSnapshot>1200){Prior[Window.ToInt64()]=State(Window);lastSnapshot=tick;}
+          if(tick-lastSnapshot>1200){
+            foreach(var previous in new List<long>(Prior.Keys))if(!IsWindow(new IntPtr(previous)))Prior.Remove(previous);
+            if(Prior.Count>=64&&!Prior.ContainsKey(Window.ToInt64()))Prior.Clear();
+            Prior[Window.ToInt64()]=State(Window);lastSnapshot=tick;
+          }
 
         }
       } catch { /* An element may disappear while an application changes screens. */ }
@@ -437,10 +486,56 @@ class Bridge {
     Application.Run();shutdown.Stop();UnhookWindowsHookEx(Hook);UnhookWindowsHookEx(KeyboardHook);
   }
   const int locationScanLimit=1600;
+  static AutomationElement Disambiguate(List<AutomationElement> candidates,Dictionary<string,string> target,AutomationElement root){
+    if(candidates.Count==1)return candidates[0];
+    string rawBounds,rawAncestors;
+    var ancestors=target.TryGetValue("ancestors",out rawAncestors)?Json.Deserialize<string[]>(rawAncestors):new string[0];
+    var coords=target.TryGetValue("bbox",out rawBounds)?Json.Deserialize<double[]>(rawBounds):new double[0];
+    var window=root.Current.BoundingRectangle;
+    if(ancestors.Length==0&&coords.Length!=4)return null;
+    AutomationElement best=null;
+    double bestScore=Double.NegativeInfinity,secondScore=Double.NegativeInfinity;
+    foreach(var candidate in candidates){
+      try{
+        var control=candidate.Current;
+        if(!control.IsEnabled)continue;
+        double score=0;
+        var parent=candidate;
+        for(int i=0;i<ancestors.Length&&i<5;i++){
+          parent=TreeWalker.ControlViewWalker.GetParent(parent);
+          if(parent==null)break;
+          if(ancestors[i]!=""&&String.Equals(TargetLabel(parent.Current),ancestors[i],StringComparison.OrdinalIgnoreCase))score+=2;
+        }
+        var bounds=control.BoundingRectangle;
+        if(coords.Length==4&&!bounds.IsEmpty&&!window.IsEmpty&&window.Width>0&&window.Height>0){
+          var x=(bounds.X+bounds.Width/2-window.X)/window.Width-coords[0]-coords[2]/2;
+          var y=(bounds.Y+bounds.Height/2-window.Y)/window.Height-coords[1]-coords[3]/2;
+          score-=Math.Sqrt(x*x+y*y);
+        }
+        if(score>bestScore){secondScore=bestScore;bestScore=score;best=candidate;}
+        else if(score>secondScore)secondScore=score;
+      }catch{}
+    }
+    return bestScore>=-0.30&&bestScore-secondScore>=0.08?best:null;
+  }
   static AutomationElement Locate(Dictionary<string,string> t,out string strategy) {
     var root=AutomationElement.FromHandle(Window);
     if(t["controlType"]=="Window"){
       try{if((t["name"]==""||root.Current.Name==t["name"])&&(t["automationId"]==""||root.Current.AutomationId==t["automationId"])){strategy="window";return root;}}catch{}
+    }
+    if(t["automationId"]!=""&&t["automationId"]!="__document__"){
+      try{
+        var search=new AndCondition(new PropertyCondition(AutomationElement.AutomationIdProperty,t["automationId"]),
+          new PropertyCondition(AutomationElement.IsOffscreenProperty,false),new PropertyCondition(AutomationElement.IsPasswordProperty,false));
+        var exact=new List<AutomationElement>();
+        foreach(AutomationElement candidate in root.FindAll(TreeScope.Descendants,search))
+          if(candidate.Current.ControlType.ProgrammaticName=="ControlType."+t["controlType"])exact.Add(candidate);
+        if(exact.Count>1&&t["name"]!=""){
+          var named=exact.FindAll(candidate=>String.Equals(TargetLabel(candidate.Current),t["name"],StringComparison.OrdinalIgnoreCase));
+          if(named.Count>0)exact=named;
+        }
+        if(exact.Count>0){var match=Disambiguate(exact,t,root);strategy=match==null?null:"automationId";return match;}
+      }catch{}
     }
     var all=VisibleControls(root,false,locationScanLimit);
     if(t["automationId"]=="__document__" && t["controlType"]=="Document") {
@@ -478,23 +573,16 @@ class Bridge {
         if(found!=null){found=null;break;}
         found=candidate;
       }
+      if(found==null)found=Disambiguate(ids,t,root);
       if(found!=null)strategy="id-and-name";
     }
     else if(unidentifiedEdits.Count==1){found=unidentifiedEdits[0];strategy="unique-edit";}
-    else if(ids.Count==0 && names.Count==1){found=names[0];strategy="role-name";}
+    else if(ids.Count==0 && names.Count>0){found=Disambiguate(names,t,root);if(found!=null)strategy="role-name";}
     else if(ids.Count==0 && names.Count==0 && anyTypeNames.Count==1){found=anyTypeNames[0];strategy="name-fallback";}
     else if(ids.Count==0 && anyTypeNames.Count>1){
-      AutomationElement bestNamed=null;double bestArea=Double.MaxValue;
-      foreach(var cand in anyTypeNames){
-        try{
-          var cc=cand.Current;var cb=cc.BoundingRectangle;double ca=cb.Width*cb.Height;
-          if(!cc.IsEnabled||cb.Width<=0||cb.Height<=0)continue;
-          bool interactive=cc.ControlType==ControlType.Button||cc.ControlType==ControlType.ListItem||cc.ControlType==ControlType.CheckBox||cc.ControlType==ControlType.RadioButton||cc.ControlType==ControlType.MenuItem||cc.ControlType==ControlType.TabItem||cc.ControlType==ControlType.SplitButton;
-          double score=interactive?ca:ca+1e9;
-          if(score<bestArea){bestNamed=cand;bestArea=score;}
-        }catch{}
-      }
-      if(bestNamed!=null){found=bestNamed;strategy="name-best";}
+      var interactive=anyTypeNames.FindAll(candidate=>SnapshotControl(candidate.Current.ControlType));
+      found=Disambiguate(interactive.Count>0?interactive:anyTypeNames,t,root);
+      if(found!=null)strategy="name-context";
     }
     else if(ids.Count==0 && bestDoc!=null && (t["controlType"]=="Group" || t["controlType"]=="WebArea" || t["controlType"]=="Document")){found=bestDoc;strategy="document-viewport";}
     return found;
@@ -697,7 +785,7 @@ class Bridge {
         var result=args[0]=="protect"?System.Security.Cryptography.ProtectedData.Protect(bytes,null,System.Security.Cryptography.DataProtectionScope.CurrentUser):System.Security.Cryptography.ProtectedData.Unprotect(bytes,null,System.Security.Cryptography.DataProtectionScope.CurrentUser);
         Console.Write(Convert.ToBase64String(result));return;
       }
-      if(args[0]=="hotkey") {Hook=SetWindowsHookEx(13,KeyCallback,GetModuleHandle(null),0);if(Hook==IntPtr.Zero)throw new Exception("Hotkey unavailable");Write(new {kind="ready"});Application.Run();UnhookWindowsHookEx(Hook);UnhookWindowsHookEx(KeyboardHook);return;}
+      if(args[0]=="hotkey") {Hook=SetWindowsHookEx(13,KeyCallback,GetModuleHandle(null),0);if(Hook==IntPtr.Zero)throw new Exception("Hotkey unavailable");Write(new {kind="ready"});new Thread(HotkeyWorker){IsBackground=true}.Start();Application.Run();UnhookWindowsHookEx(Hook);return;}
       if(args[0]=="foreground") {var h=GetForegroundWindow();Write(Allowed(h)?new {handle=h.ToInt64().ToString(),title=Label(Title(h)),process=ProcessName(h)}:null);return;}
       if(args[0]=="focus-window" && args.Length>1) {
         var targetHwnd=new IntPtr(long.Parse(args[1]));

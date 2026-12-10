@@ -1,9 +1,10 @@
 import {networkInterfaces} from 'node:os';
-import {randomUUID} from 'node:crypto';
-import {portableSchema,mergeEvent} from './portable.js';
+import {createHmac,randomUUID} from 'node:crypto';
+import {z} from 'zod';
+import {portableSchema,portableStepSchema,mergeEvent} from './portable.js';
 import {app,dialog,shell,BrowserWindow,ipcMain,screen,safeStorage,globalShortcut,Tray,Menu,nativeImage,clipboard} from 'electron';
 import {isProfileEncrypted,localCrypto} from './local-crypto.js';
-import {writeAtomic} from './local-files.js';
+import {writeAtomic,writeAtomicAsync} from './local-files.js';
 import {decryptSharedRecording,encryptSharedRecording,isSharedRecording} from './shared-recording.js';
 import {NativeClient} from './native-client.js';
 import {readFile,readdir,stat} from 'node:fs/promises';
@@ -22,36 +23,45 @@ const apiBase=process.env.LIGHTHOUSE_BACKEND_URL||'https://lighthouse-be.yanzz.d
 const endpoint=new URL(apiBase);
 if(endpoint.protocol!=='https:'&&!(endpoint.protocol==='http:'&&['127.0.0.1','localhost'].includes(endpoint.hostname)))throw new Error('Backend requires HTTPS');
 if(process.env.LIGHTHOUSE_PROFILE_DIR)app.setPath('userData',process.env.LIGHTHOUSE_PROFILE_DIR);
+const displayNameSchema=z.string().trim().min(1).max(120);
+const limitSchema=z.number().int().min(0).max(1000).nullable();
+const createGroupSchema=z.object({name:displayNameSchema,groupName:displayNameSchema.optional(),promptLimit:limitSchema.optional()}).strict();
+const joinGroupSchema=z.object({name:displayNameSchema,code:z.string().trim().toUpperCase().regex(/^[A-Z0-9]{8}$/)}).strict();
+const classroomSettingsSchema=z.object({askEnabled:z.boolean().optional(),promptLimit:limitSchema.optional()}).strict();
+const overrideLimitSchema=z.object({memberId:z.string().uuid(),promptLimit:limitSchema}).strict();
 type Session={token:string;role:string;group:{groupId:string;name:string;code:string}};
 type WindowInfo={handle:string;title:string;process:string};
 let session:Session|undefined,panel:BrowserWindow,toolbar:BrowserWindow,chat:BrowserWindow,marker:BrowserWindow,buddy:BrowserWindow,tray:Tray;
 let recorder:ChildProcess|undefined,recordingId='',recording=false,queue:unknown[]=[],upload:Promise<void>|undefined,captured=0,uploaded=0,recordError='',recordElapsedMs=0,recordActiveSince=0;
 let quitting=false,hotkey=false,studentContext:WindowInfo|undefined,lastSeq=0,lastRecording='',markerTimer:ReturnType<typeof setTimeout>|undefined;
-let lastEvent='',guideStatus='idle',stopRequested=false;
+let lastEvent='',guideStatus='idle',stopRequested=false,recordingScope='';
 let journal:RecorderStore;
 let storage:ReturnType<typeof localCrypto>,deviceId='';
-function deviceInfo(){return {deviceId,localIps:[...new Set(Object.values(networkInterfaces()).flatMap(rows=>(rows||[]).filter(r=>r.family==='IPv4'&&!r.internal&&/^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)/.test(r.address)).map(r=>r.address)))].slice(0,8)};}
+function deviceInfo(groupScope:string){
+ const hash=createHmac('sha256',deviceId).update(groupScope).digest('hex');
+ const scopedId=hash.slice(0,8)+'-'+hash.slice(8,12)+'-4'+hash.slice(13,16)+'-8'+hash.slice(17,20)+'-'+hash.slice(20,32);
+ return {deviceId:scopedId,localIps:[...new Set(Object.values(networkInterfaces()).flatMap(rows=>(rows||[]).filter(r=>r.family==='IPv4'&&!r.internal&&/^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)/.test(r.address)).map(r=>r.address)))].slice(0,8)};}
 function decryptLocal(data:Buffer){return isProfileEncrypted(data)?storage.decrypt(data):safeStorage.decryptString(data);}
 let stopping:Promise<void>|undefined;
 let recorderSaveTimer:ReturnType<typeof setTimeout>|undefined;
 let uploadTimer:ReturnType<typeof setTimeout>|undefined;
-let permanentSyncError=false;
+let permanentSyncError=false,importing=false,sendFailures=0,nextUploadAt=0,rejectedSteps=0,inFlight=0;
 let recordedEvents:any[]=[],lastExport='',shortcutRows:{key:string;label:string;available?:boolean}[]=[],lastAction:any=null;
-let updateInfo:{current:string;latest:string|null;url:string|null;downloadUrl?:string|null;available:boolean;checkedAt:number|null;error?:string}={current:app.getVersion(),latest:null,url:null,downloadUrl:null,available:false,checkedAt:null};
-function persistRecorder(){
+let updateInfo:{current:string;latest:string|null;available:boolean;checkedAt:number|null;error?:string}={current:app.getVersion(),latest:null,available:false,checkedAt:null};
+async function persistRecorder(){
  if(recorderSaveTimer)clearTimeout(recorderSaveTimer);
  recorderSaveTimer=undefined;
  if(!session||!journal||!recordingId)return;
- journal.save({schemaVersion:1,groupId:session.group.groupId,recordingId,queue,events:recordedEvents,captured,uploaded,elapsedMs:elapsedRecording(),stopRequested});
+ await journal.saveAsync({schemaVersion:1,groupId:session.group.groupId,recordingId,queue,events:recordedEvents,captured,uploaded,elapsedMs:elapsedRecording(),stopRequested,importing});
 }
 function scheduleRecorderSave(){
  if(recorderSaveTimer)return;
  recorderSaveTimer=setTimeout(()=>{
-  try{persistRecorder();}catch{recordError='Local storage failed. Recording paused.';void pause().catch(()=>{});update();}
+  void persistRecorder().catch(()=>{recordError='Local storage failed. Recording paused.';void pause().catch(()=>{});update();});
  },750);
 }
 function scheduleUpload(){
- if(uploadTimer||permanentSyncError)return;
+ if(uploadTimer||permanentSyncError||Date.now()<nextUploadAt)return;
  uploadTimer=setTimeout(()=>{
   uploadTimer=undefined;
   if(recordingId&&!stopRequested)void flush().catch(()=>{});
@@ -60,7 +70,7 @@ function scheduleUpload(){
 function enqueueStep(step:any){
  if(step.enrichment&&step.capture?.postState){
   const queued=queue.findIndex((entry:any)=>entry.eventId===step.eventId&&!entry.enrichment);
-  if(queued>=(upload?1:0)){
+  if(queued>=inFlight){
    queue[queued]={...step,enrichment:false};
    return;
   }
@@ -131,9 +141,9 @@ function isPermanentFailure(error:unknown){
 async function api(route:string,body?:unknown){const timeoutMs=route==='/v1/guide'?75000:route.includes('/steps')?30000:15000;const r=await fetch(apiBase+route,{method:body===undefined?'GET':'POST',headers:{'content-type':'application/json',...(session?{authorization:`Bearer ${session.token}`}:{})},body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(timeoutMs)});if(!r.ok)throw await responseError(r);return r.json();}
 function native(args:string[]){return nativeClient.request(args);}
 function elapsedRecording(){return recordElapsedMs+(recording?Math.max(0,performance.now()-recordActiveSince):0);}
-function freezeRecording(){recordElapsedMs=elapsedRecording();recording=false;}
-function state(){const displays=availableDisplays();return {version:app.getVersion(),update:updateInfo,lastExport,importPreview,session:session?{role:session.role,group:session.group}:null,recording,recordingId,captured,uploaded,pending:queue.length,recordError,recordElapsedMs:elapsedRecording(),hotkey,lastEvent,lastAction,hotkeyAt,chatError,guideStatus,guidePoint:guidePoint||null,displays,selectedDisplayId:displays.length>1?selectedDisplayId:'all'};}
-async function checkForUpdate(){const current=app.getVersion();try{const response=await fetch('https://api.github.com/repos/LightHoouse/LightHouse-App/releases/latest',{headers:{accept:'application/vnd.github+json','user-agent':'Lighthouse-App'},signal:AbortSignal.timeout(8000)});if(!response.ok)throw new Error('release lookup failed');const release=await response.json() as any;const latest=typeof release.tag_name==='string'?release.tag_name.replace(/^v/,''):null;const exeAsset=Array.isArray(release.assets)?release.assets.find((a:any)=>typeof a?.browser_download_url==='string'&&a.browser_download_url.toLowerCase().endsWith('.exe')):null;updateInfo={current,latest,url:typeof release.html_url==='string'?release.html_url:null,downloadUrl:exeAsset?.browser_download_url||null,available:Boolean(latest&&/^\d+\.\d+\.\d+$/.test(latest)&&latest.split('.').reduce((r:number,n:string,i:number)=>r||Math.sign(Number(n)-Number(current.split('-')[0].split('.')[i])),0)>0),checkedAt:Date.now()};}catch{updateInfo={current,latest:null,url:null,downloadUrl:null,available:false,checkedAt:Date.now(),error:'Failed to check for updates. Please try again.'};}update();return updateInfo;}
+function freezeRecording(){recordElapsedMs=elapsedRecording();recording=false;recordingScope='';}
+function state(){const displays=availableDisplays();return {version:app.getVersion(),update:updateInfo,lastExport,importPreview,session:session?{role:session.role,group:session.group}:null,recording,recordingId,captured,uploaded,pending:queue.length,recordError,recordElapsedMs:elapsedRecording(),recordingScope,hotkey,lastEvent,lastAction,hotkeyAt,chatError,guideStatus,guidePoint:guidePoint||null,displays,selectedDisplayId:displays.length>1?selectedDisplayId:'all'};}
+async function checkForUpdate(){const current=app.getVersion();try{const response=await fetch('https://api.github.com/repos/LightHoouse/LightHouse-App/releases/latest',{headers:{accept:'application/vnd.github+json','user-agent':'Lighthouse-App'},signal:AbortSignal.timeout(8000)});if(!response.ok)throw new Error('release lookup failed');const release=await response.json() as any;const latest=typeof release.tag_name==='string'?release.tag_name.replace(/^v/,''):null;updateInfo={current,latest,available:Boolean(latest&&/^\d+\.\d+\.\d+$/.test(latest)&&latest.split('.').reduce((r:number,n:string,i:number)=>r||Math.sign(Number(n)-Number(current.split('-')[0].split('.')[i])),0)>0),checkedAt:Date.now()};}catch{updateInfo={current,latest:null,available:false,checkedAt:Date.now(),error:'Failed to check for updates. Please try again.'};}update();return updateInfo;}
 async function openOfficialUpdate(){
  if(recordingId)throw new Error('Finish the recording before upgrading.');
  await shell.openExternal('https://github.com/LightHoouse/LightHouse-App/releases/latest');
@@ -145,16 +155,63 @@ function hideGuide(keepSession=false){gesturePath=undefined;guideStatus='dismiss
 function hideChat(){guideVersion++;guideAbort?.abort();if(chat&&!chat.isDestroyed())chat.hide();hideGuide();if(!quitting&&session?.role==='student'&&panel&&!panel.isDestroyed()&&!panel.isVisible()&&buddy&&!buddy.isDestroyed())buddy.showInactive();}
 function showManagement(){showPanel();panel.webContents.send('lab:management-open');}
 function showPanel(){panel.show();panel.focus();panel.webContents.send('lab:panel-open');update();}
-async function flush(){if(upload)return upload;upload=(async()=>{while(queue.length){await api(`/v1/recordings/${recordingId}/steps`,queue[0]);const sent=queue.shift() as any;if(!sent?.enrichment)uploaded++;recordError='';scheduleRecorderSave();update();}})();try{await upload;permanentSyncError=false;}catch(e){permanentSyncError=isPermanentFailure(e);recordError=permanentSyncError?'Sync paused. The pending recording is saved locally. '+(e as Error).message:'Reconnecting...';persistRecorder();update();throw e;}finally{upload=undefined;}}
+async function flush(){
+ if(upload)return upload;
+ const route='/v1/recordings/'+recordingId+'/steps';
+ let supportsBatch=true;
+ let supportsDelta=true;
+ upload=(async()=>{
+  while(queue.length){
+   const step=queue[0] as any;
+   const batch=[];
+   if(importing&&supportsBatch){
+    for(const entry of queue.slice(0,20)){
+     const candidate=[...batch,entry];
+     if(Buffer.byteLength(JSON.stringify({steps:candidate}))>450_000)break;
+     batch.push(entry);
+    }
+   }
+   const size=batch.length>1?batch.length:1;
+   inFlight=size;
+   try{
+    if(size>1)await api(route+'/batch',{steps:batch});
+    else if(supportsDelta&&step.enrichment&&step.capture?.postState)await api(route,{eventId:step.eventId,enrichment:true,postState:step.capture.postState});
+    else await api(route,step);
+   }catch(error){
+    if(error instanceof ApiError){
+     if(size>1&&[400,404,413,422].includes(error.status)){supportsBatch=false;continue;}
+     if(size===1&&supportsDelta&&step.enrichment&&error.status===400){supportsDelta=false;continue;}
+     if(size===1&&[400,413,422].includes(error.status)){
+      queue.shift();rejectedSteps++;scheduleRecorderSave();update();continue;
+     }
+    }
+    throw error;
+   }finally{inFlight=0;}
+   const sent=queue.splice(0,size) as {enrichment?:boolean}[];
+   uploaded+=sent.filter(entry=>!entry.enrichment).length;
+   recordError=rejectedSteps?rejectionNotice():'';
+   sendFailures=0;nextUploadAt=0;
+   scheduleRecorderSave();update();
+  }
+ })();
+ try{await upload;permanentSyncError=false;}
+ catch(error){
+  permanentSyncError=isPermanentFailure(error);
+  nextUploadAt=Date.now()+Math.min(60000,1000*2**Math.min(++sendFailures,6));
+  recordError=permanentSyncError?'Sync paused. Pending actions are saved locally. '+(error as Error).message:'Reconnecting...';
+  await persistRecorder();update();throw error;
+ }finally{upload=undefined;}
+}
+function rejectionNotice(){return rejectedSteps+' actions were rejected by the server. The local archive contains the original actions.';}
 async function startRecorder(){
  const picked=activeDisplayFilter();const recArgs=picked?['record-all',String(picked.bounds.x),String(picked.bounds.y),String(picked.bounds.width),String(picked.bounds.height)]:['record-all'];
  recordError='';recorder=spawn(nativePath(),recArgs,{windowsHide:true,stdio:['pipe','pipe','ignore']});const child=recorder;
  await new Promise<void>((resolve,reject)=>{let ready=false;const timer=setTimeout(()=>{child.kill();reject(new Error('Recorder did not respond.'));},10000);
- createInterface({input:child.stdout!}).on('line',line=>{try{const row=JSON.parse(line.replace(/^\uFEFF/,''));if(row.kind==='ready'){ready=true;clearTimeout(timer);recordActiveSince=performance.now();recording=true;update();resolve();}if(row.kind==='step'||row.kind==='enrichment'){const capturedEvent={...row.step,enrichment:row.kind==='enrichment'};enqueueStep(capturedEvent);mergeEvent(recordedEvents,capturedEvent);if(row.kind==='step'){captured++;lastEvent=row.step.event;lastAction={event:row.step.event,key:row.step.key||null,modifiers:row.step.modifiers||[],timestamp:row.step.timestamp||Date.now()};}scheduleRecorderSave();update();scheduleUpload();}if(row.kind==='error'){recordError=row.error;update();if(!ready){clearTimeout(timer);reject(new Error(row.error));}}}catch{recordError='Local storage failed. Recording paused.';void pause().catch(()=>{});update();}});
+ createInterface({input:child.stdout!}).on('line',line=>{try{const row=JSON.parse(line.replace(/^\uFEFF/,''));if(row.kind==='ready'){ready=true;clearTimeout(timer);recordActiveSince=performance.now();recording=true;update();resolve();}if(row.kind==='recording-scope'&&recorder===child){recordingScope=row.process?friendlyAppName(row.process):'Protected or unavailable window';update();}if(row.kind==='step'||row.kind==='enrichment'){const validated=portableStepSchema.safeParse({...row.step,enrichment:row.kind==='enrichment'});if(!validated.success){recordError='A recording action had invalid data and was skipped.';update();return;}const capturedEvent=validated.data;if(row.kind==='step'&&captured>=2000){void pause().catch(()=>{});recordError='Recording reached 2000 steps. Stop to save this lesson.';update();return;}enqueueStep(capturedEvent);mergeEvent(recordedEvents,capturedEvent);if(row.kind==='step'){captured++;lastEvent=row.step.event;lastAction={event:row.step.event,key:row.step.key||null,modifiers:row.step.modifiers||[],timestamp:row.step.timestamp||Date.now()};}scheduleRecorderSave();update();scheduleUpload();}if(row.kind==='error'){recordError=row.error;update();if(!ready){clearTimeout(timer);reject(new Error(row.error));}}}catch{recordError='Local storage failed. Recording paused.';void pause().catch(()=>{});update();}});
  child.on('error',()=>{clearTimeout(timer);reject(new Error('Windows recorder is unavailable.'));});child.on('exit',()=>{if(recorder===child){recorder=undefined;freezeRecording();if(ready)recordError='Recording paused. Click resume.';update();}if(!ready){clearTimeout(timer);reject(new Error('Recorder failed to start.'));}});
  });
 }
-async function pause(){const child=recorder;recorder=undefined;freezeRecording();update();if(child){await new Promise<void>(resolve=>{const timer=setTimeout(()=>{child.kill();resolve();},2000);child.once('exit',()=>{clearTimeout(timer);resolve();});child.stdin?.on('error',()=>{});child.stdin?.write('stop\n');});}persistRecorder();}
+async function pause(){const child=recorder;recorder=undefined;freezeRecording();update();if(child){await new Promise<void>(resolve=>{const timer=setTimeout(()=>{child.kill();resolve();},2000);child.once('exit',()=>{clearTimeout(timer);resolve();});child.stdin?.on('error',()=>{});child.stdin?.write('stop\n');});}await persistRecorder();}
 async function stop(saveArchive=true){
  if(stopping)return stopping;
  stopping=(async()=>{
@@ -162,19 +219,19 @@ async function stop(saveArchive=true){
   stopRequested=true;
   await pause();
   let archiveError='';
-  if(saveArchive){
-   try{archiveRecording();}catch{archiveError='Recording synced, but the encrypted local archive could not be saved.';}
+  if(saveArchive&&!importing){
+   try{await archiveRecording();}catch{archiveError='Recording synced, but the encrypted local archive could not be saved.';}
   }
   await flush();
   try{await api('/v1/recordings/'+recordingId+'/stop',{});}catch(error){permanentSyncError=isPermanentFailure(error);throw error;}
-  recordingId='';stopRequested=false;recordedEvents=[];queue=[];permanentSyncError=false;recordError=archiveError;
-  journal.clear();
+  recordingId='';stopRequested=false;importing=false;recordedEvents=[];queue=[];permanentSyncError=false;recordError=archiveError||(rejectedSteps?rejectionNotice():'');
+  await journal.clearAsync();
   update();
   if(archiveError)throw new Error(archiveError);
  })();
  try{await stopping;}finally{stopping=undefined;}
 }
-async function record(){if(session?.role!=='assistant')throw new Error('Only assistants can record.');if(recordingId)throw new Error('Stop the current recording first.');const name='Session '+new Date().toLocaleString('en-US',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});const r=await api('/v1/recordings',{name,process:'*'});recordingId=r.recordingId;recordElapsedMs=0;recordActiveSince=0;captured=uploaded=0;queue=[];recordedEvents=[];stopRequested=false;persistRecorder();await startRecorder();return state();}
+async function record(){if(session?.role!=='assistant')throw new Error('Only assistants can record.');if(recordingId)throw new Error('Stop the current recording first.');const name='Session '+new Date().toLocaleString('en-US',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});const r=await api('/v1/recordings',{name,process:'*'});recordingId=r.recordingId;recordElapsedMs=0;recordActiveSince=0;captured=uploaded=0;queue=[];recordedEvents=[];stopRequested=false;importing=false;rejectedSteps=0;sendFailures=0;nextUploadAt=0;await persistRecorder();await startRecorder();return state();}
 function recordingsDirectory(){
  const folder=process.env.LIGHTHOUSE_RECORDINGS_DIR||path.join(app.getPath('userData'),'Recordings');
  mkdirSync(folder,{recursive:true});
@@ -200,18 +257,26 @@ async function readRecording(file:string,passphrase?:unknown){
  if(!result.success)throw new Error('Invalid or unsupported recording format.');
  return {data:result.data,sizeBytes:info.size,shared};
 }
+const recordingMetadata=new Map<string,{stamp:string;metadata:{fileName:string;name:string;createdAt:number;actions:number;sizeBytes:number;apps:string[]}}>();
 async function listRecordings(){
- const folder=recordingsDirectory(),rows=[];
+ const folder=recordingsDirectory(),rows=[],existing=new Set<string>();
  for(const entry of await readdir(folder,{withFileTypes:true})){
   if(!entry.isFile()||!entry.name.toLowerCase().endsWith('.lighthouse'))continue;
   try{
-   const {data,sizeBytes}=await readRecording(path.join(folder,entry.name));
-   rows.push({fileName:entry.name,name:data.name,createdAt:data.createdAt,actions:data.steps.length,sizeBytes,apps:[...new Set(data.steps.map(step=>step.window.process))]});
+   const file=path.join(folder,entry.name);existing.add(file);
+   const details=await stat(file);
+   const stamp=details.mtimeMs+':'+details.size;
+   const cached=recordingMetadata.get(file);
+   if(cached?.stamp===stamp){rows.push(cached.metadata);continue;}
+   const {data,sizeBytes}=await readRecording(file);
+   const metadata={fileName:entry.name,name:data.name,createdAt:data.createdAt,actions:data.steps.length,sizeBytes,apps:[...new Set(data.steps.map(step=>step.window.process))]};
+   recordingMetadata.set(file,{stamp,metadata});rows.push(metadata);
   }catch{}
  }
+ for(const cached of recordingMetadata.keys())if(!existing.has(cached))recordingMetadata.delete(cached);
  return rows.sort((left,right)=>right.createdAt-left.createdAt);
 }
-function archiveRecording(){
+async function archiveRecording(){
  if(!recordedEvents.length)return;
  const file=path.join(recordingsDirectory(),recordingId+'.lighthouse');
  if(lastExport===file)return;
@@ -219,7 +284,7 @@ function archiveRecording(){
  const data=portableSchema.parse({format:'lighthouse-recording',version:1,name:('Session '+new Date(createdAt).toLocaleString('en-US')).slice(0,120),createdAt,steps:recordedEvents});
  const payload=storage.encrypt(JSON.stringify(data));
  if(payload.length>maxArchiveBytes)throw new Error('Recording archive exceeds 32 MB.');
- writeAtomic(file,payload);
+ await writeAtomicAsync(file,payload);
  lastExport=file;
 }
 async function previewRecording(file?:string,passphrase?:unknown){
@@ -254,12 +319,12 @@ async function importRecording(selectedFile?:string){
  const picked=selectedFile?{canceled:false,filePaths:[selectedFile]}:await dialog.showOpenDialog(panel,{title:'Import Lighthouse recording',properties:['openFile'],filters:[{name:'Lighthouse recording',extensions:['lighthouse','json']}]});if(picked.canceled)return {cancelled:true};
  const data=(selectedFile===pendingFile&&unlockedRecording)|| (await readRecording(picked.filePaths[0])).data;
  const recording=await api('/v1/recordings',{name:data.name,process:'*'});recordingId=recording.recordingId;
- recordedEvents=data.steps.map(e=>({...e,eventId:randomUUID(),enrichment:false}));queue=[...recordedEvents];captured=queue.length;uploaded=0;recordElapsedMs=0;stopRequested=true;persistRecorder();update();await stop(false);return {ok:true};
+ recordedEvents=data.steps.map(e=>({...e,eventId:randomUUID(),enrichment:false}));queue=[...recordedEvents];captured=queue.length;uploaded=0;recordElapsedMs=0;stopRequested=true;importing=true;rejectedSteps=0;sendFailures=0;nextUploadAt=0;await persistRecorder();update();await stop(false);return {ok:true};
 }
 function managementFile(groupId:string){return path.join(app.getPath('userData'),'management-'+groupId+'.enc');}
-function clearSessionData(){
+async function clearSessionData(){
  if(session)rmSync(managementFile(session.group.groupId),{force:true});
- journal.clear();
+ await journal.clearAsync();
  recordedEvents=[];queue=[];captured=0;uploaded=0;lastExport='';pendingFile=undefined;importPreview=null;unlockedRecording=undefined;pendingGuideCommand=undefined;
 }
 async function management(){
@@ -310,11 +375,12 @@ async function openChat(capturedContext?:WindowInfo){
  chat.webContents.send('chat:open',{context:studentContext?.process||'Desktop'});chat.show();forceFocusChat();chat.webContents.send('chat:open',{context:studentContext?.process||'Desktop'});setTimeout(()=>{forceFocusChat();},80);update();
 }
 function syncRole(){
+ scheduleBuddy();
  globalShortcut.unregisterAll();shortcutHelper?.kill();shortcutHelper=undefined;hotkey=false;
  if(session?.role==='student'){
   if(process.platform!=='win32'&&globalShortcut.register('Alt+L',()=>{if(Date.now()-hotkeyAt<400)return;hotkeyAt=Date.now();void openChat().catch(error=>{chatError=error.message;update();});})){hotkey=true;}else{
   const child=spawn(nativePath(),['hotkey'],{windowsHide:true,stdio:['ignore','pipe','ignore']});shortcutHelper=child;
-   createInterface({input:child.stdout!}).on('line',line=>{try{const row=JSON.parse(line.replace(/^\uFEFF/,''));if(row.kind==='ready'){hotkey=true;const row=shortcutRows.find(r=>r.key===keyLabel('Alt+L'));if(row)row.available=true;const scroll=shortcutRows.find(r=>r.key==='Alt + Up / Down');if(scroll)scroll.available=true;update();}if(row.kind==='hotkey'){hotkeyAt=Date.now();void openChat(row.context||undefined).catch(error=>{chatError=error.message;update();});}if(row.kind==='chat-scroll'&&(!chat||!chat.isFocused()))scrollChat(row.direction==='up'?'up':'down');}catch{}});
+   createInterface({input:child.stdout!}).on('line',line=>{try{const row=JSON.parse(line.replace(/^\uFEFF/,''));if(row.kind==='ready'){hotkey=true;const row=shortcutRows.find(r=>r.key===keyLabel('Alt+L'));if(row)row.available=true;const scroll=shortcutRows.find(r=>r.key==='Alt + Up / Down');if(scroll)scroll.available=true;update();}if(row.kind==='hotkey'&&Date.now()-hotkeyAt>=250){hotkeyAt=Date.now();void openChat(row.context||undefined).catch(error=>{chatError=error.message;update();});}if(row.kind==='chat-scroll'&&(!chat||!chat.isFocused()))scrollChat(row.direction==='up'?'up':'down');}catch{}});
   child.on('error',()=>{hotkey=false;update();});child.on('exit',()=>{if(shortcutHelper===child){hotkey=false;update();}});
   }
  }
@@ -326,7 +392,7 @@ function syncRole(){
  tray.setToolTip(session?`Lighthouse · ${session.group.name}`:'Lighthouse');
  tray.setContextMenu(Menu.buildFromTemplate([{label:'Lighthouse',enabled:false},{label:'Group',click:showPanel},...(session?.role==='student'?[{label:`Ask Lighthouse · ${process.platform==='darwin'?'Option+L':'Alt+L'}`,click:()=>{void openChat();}}]:[]),{type:'separator'},{label:'Quit Lighthouse',click:()=>{void quit();}}]));update();
 }
-async function quit(){if(recordingId){try{await stop();}catch{persistRecorder();}}quitting=true;app.quit();}
+async function quit(){if(recordingId){try{await stop();}catch{await persistRecorder().catch(()=>{});}}quitting=true;app.quit();}
 async function guideStream(body:unknown,requestId:string,requestSignal?:AbortSignal){
  const signal=requestSignal?AbortSignal.any([requestSignal,AbortSignal.timeout(150000)]):AbortSignal.timeout(150000);
  const response=await fetch(apiBase+'/v1/guide',{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${session!.token}`},body:JSON.stringify({...body as object,stream:true}),signal});
@@ -379,14 +445,28 @@ function reportGuideProgress(command:any,sessionAtStart:Session|undefined,resolv
 async function observeOutcome(target:WindowInfo,command:any,sessionAtStart:Session|undefined,interaction='target-clicked'){
  let outcome:'observed'|'not-observed'|'unverifiable'='unverifiable';
  await new Promise(resolve=>setTimeout(resolve,500));
- try{outcome=verifyOutcome(command.step.capture?.preState,command.step.capture?.postState,await native(['snapshot',target.handle]));}catch{outcome='unverifiable';}
+ try{
+  const {preState,postState}=command.step.capture??{};
+  if(preState&&postState&&session===sessionAtStart){
+   outcome=verifyOutcome(preState,postState,await native(['snapshot',target.handle]),command.step.target);
+   if(outcome==='not-observed'){
+    await new Promise(resolve=>setTimeout(resolve,650));
+    if(session===sessionAtStart)outcome=verifyOutcome(preState,postState,await native(['snapshot',target.handle]),command.step.target);
+   }
+  }
+ }catch{outcome='unverifiable';}
  if(session===sessionAtStart)reportGuideProgress(command,sessionAtStart,true,null,{interaction,outcome});
 }
-function watchTarget(target:WindowInfo,locator:unknown,action:string,command:any,overrides?:{pointNorm?:number[]|null;bboxNorm?:number[]|null}):Promise<void>{
+function contextualLocator(target:object,step:any){
+ const details=step.capture?.details;
+ return {...target,ancestors:JSON.stringify(details?.ancestors?.map((entry:{name:string})=>entry.name)??[]),
+  bbox:JSON.stringify(details?.bboxNorm??[])};
+}
+function watchTarget(target:WindowInfo,locator:object,action:string,command:any,overrides?:{pointNorm?:number[]|null;bboxNorm?:number[]|null}):Promise<void>{
  const sessionAtStart=session;
  const effPointNorm=overrides&&'pointNorm' in overrides?overrides.pointNorm:(command.step.pointNorm||null);
  const effBboxNorm=overrides&&'bboxNorm' in overrides?overrides.bboxNorm:(command.step.capture?.details?.bboxNorm||null);
- const child=spawn(nativePath(),['watch',target.handle,Buffer.from(JSON.stringify(locator)).toString('base64'),action,Buffer.from(JSON.stringify({...command.step.motion,pointNorm:effPointNorm,bboxNorm:effBboxNorm,direction:command.step.direction||'',button:command.step.button||'left',modifiers:command.step.modifiers||[],key:command.step.key||''})).toString('base64')],{windowsHide:true,stdio:['ignore','pipe','ignore']});guideWatcher=child;guideStatus='watching';
+ const child=spawn(nativePath(),['watch',target.handle,Buffer.from(JSON.stringify(contextualLocator(locator,command.step))).toString('base64'),action,Buffer.from(JSON.stringify({...command.step.motion,pointNorm:effPointNorm,bboxNorm:effBboxNorm,direction:command.step.direction||'',button:command.step.button||'left',modifiers:command.step.modifiers||[],key:command.step.key||''})).toString('base64')],{windowsHide:true,stdio:['ignore','pipe','ignore']});guideWatcher=child;guideStatus='watching';
  return new Promise((resolve,reject)=>{
   let ready=false;const timer=setTimeout(()=>{if(!ready){child.kill();reject(new Error('Mouse helper is not ready yet. Please try again.'));}},5000);
   createInterface({input:child.stdout!}).on('line',line=>{try{if(guideWatcher!==child)return;const event=JSON.parse(line.replace(/^\uFEFF/,''));if(event.kind==='ready'){ready=true;clearTimeout(timer);resolve();return;}if(event.kind==='target-position'){const b=event.bounds;if([b.x,b.y,b.width,b.height].every(Number.isFinite)&&b.width>0&&b.height>0){const r=screen.screenToDipRect(null,{x:Math.round(b.x),y:Math.round(b.y),width:Math.round(b.width),height:Math.round(b.height)});guidePoint=Array.isArray(effPointNorm)&&effPointNorm.length===2?{x:r.x+r.width*effPointNorm[0]-11,y:r.y+r.height*effPointNorm[1]-7}:{x:r.x+r.width/2-11,y:r.y+r.height/2-7};setGesture(r,command.step);}}else if(event.kind==='target-clicked'||event.kind==='gesture-completed'||event.kind==='target-lost'||event.kind==='error'){const ok=event.kind==='target-clicked'||event.kind==='gesture-completed';hideGuide(ok);guideStatus=event.kind;if(ok){reportGuideProgress(command,sessionAtStart,true,null,{interaction:event.kind});void observeOutcome(target,command,sessionAtStart,event.kind).catch(()=>{});}else{pendingGuideCommand=command;reportGuideProgress(command,sessionAtStart,false,null,{blockedBy:'lost'});}chat.webContents.send('chat:target',{status:event.kind==='target-clicked'?'clicked':event.kind==='gesture-completed'?'gesture':'lost',canContinue:!ok});}}catch{}});
@@ -467,7 +547,7 @@ async function guide(input:any){
  let effectivePointNorm:number[]|null=Array.isArray(command.step.pointNorm)&&command.step.pointNorm.length===2?command.step.pointNorm:null;
  let effectiveBboxNorm:number[]|null=command.step.capture?.details?.bboxNorm||null;
  const inferred=command.step._forcedTarget||(target?inferActivatedTarget(command.step):null);
- let resolution:any=target?await native(['resolve',target.handle,Buffer.from(JSON.stringify(inferred||command.step.target)).toString('base64')]):{resolved:false,reason:matches.length>1?'Multiple app windows are open. Focus the window you are using, then reopen chat and select Continue step.':buildLaunchGuidance(command.step.window)};
+ let resolution:any=target?await native(['resolve',target.handle,Buffer.from(JSON.stringify(contextualLocator(inferred||command.step.target,command.step))).toString('base64')]):{resolved:false,reason:matches.length>1?'Multiple app windows are open. Focus the window you are using, then reopen chat and select Continue step.':buildLaunchGuidance(command.step.window)};
  let targetSnapshot=snapshot;
  const ensureTargetSnapshot=async()=>{if(target&&(!Array.isArray(targetSnapshot?.elements)||!targetSnapshot.elements.length||target.handle!==context?.handle)){targetSnapshot=await native(['snapshot',target.handle]).catch(()=>({visibleNames:[],elements:[]}));}return targetSnapshot;};
  if(target&&inferred){
@@ -480,7 +560,7 @@ async function guide(input:any){
     effectiveTarget=inferred;effectivePointNorm=null;effectiveBboxNorm=fromSnap.bboxNorm;
     resolution={resolved:true,strategy:fromSnap.strategy,bounds:fromSnap.bounds,windowBounds:resolution.windowBounds};
    }else{
-    resolution=await native(['resolve',target.handle,Buffer.from(JSON.stringify(command.step.target)).toString('base64')]);
+    resolution=await native(['resolve',target.handle,Buffer.from(JSON.stringify(contextualLocator(command.step.target,command.step))).toString('base64')]);
    }
   }
  }
@@ -522,11 +602,19 @@ async function guide(input:any){
 }
 app.whenReady().then(async()=>{
  storage=localCrypto(app.getPath('userData'),nativePath());
- const deviceFile=path.join(app.getPath('userData'),'device-id');deviceId=existsSync(deviceFile)?readFileSync(deviceFile,'utf8').trim():randomUUID();if(!existsSync(deviceFile))writeAtomic(deviceFile,deviceId);
+ const profile=app.getPath('userData');
+ const encryptedDevice=path.join(profile,'device-id.enc');
+ const legacyDevice=path.join(profile,'device-id');
+ if(existsSync(encryptedDevice))deviceId=storage.decrypt(readFileSync(encryptedDevice));
+ else{
+  deviceId=existsSync(legacyDevice)?readFileSync(legacyDevice,'utf8').trim():randomUUID();
+  writeAtomic(encryptedDevice,storage.encrypt(deviceId));
+ }
+ if(existsSync(legacyDevice))unlinkSync(legacyDevice);
  try{const p=path.join(app.getPath('userData'),'membership.enc');if(existsSync(p))session=JSON.parse(decryptLocal(readFileSync(p)));}catch{}
 
  journal=new RecorderStore(path.join(app.getPath('userData'),'recorder.enc'),s=>storage.encrypt(s),b=>decryptLocal(b));
- try{const saved=journal.load();if(saved&&session?.role==='assistant'&&saved.groupId===session.group.groupId){recordingId=saved.recordingId;queue=saved.queue;recordedEvents=saved.events||saved.queue.filter((e:any)=>!e.enrichment);captured=saved.captured;uploaded=saved.uploaded;recordElapsedMs=saved.elapsedMs;stopRequested=saved.stopRequested;if(recordingId)recordError='Recording recovered. Resume when ready.';}}catch{recordError='Local recording could not be read.';}
+ try{const saved=journal.load();if(saved&&session?.role==='assistant'&&saved.groupId===session.group.groupId){recordingId=saved.recordingId;queue=saved.queue;recordedEvents=saved.events||saved.queue.filter((e:any)=>!e.enrichment);captured=saved.captured;uploaded=saved.uploaded;recordElapsedMs=saved.elapsedMs;stopRequested=saved.stopRequested;importing=saved.importing===true;if(recordingId)recordError='Recording recovered. Resume when ready.';}}catch{recordError='Local recording could not be read.';}
  try{const value=JSON.parse(readFileSync(path.join(app.getPath('userData'),'cursor.json'),'utf8'));if(/^#[0-9a-fA-F]{6}$/.test(value.color)&&['arrow','triangle','diamond'].includes(value.shape))cursorAppearance=value;}catch{}
  const shared={icon:path.join(dir,'ui/logo-mark.png'),frame:false,show:false,webPreferences};
  panel=new BrowserWindow({...shared,width:500,height:640,resizable:false,backgroundColor:'#f7f8fa'});
@@ -545,18 +633,18 @@ app.whenReady().then(async()=>{
  handle('lab:close-recording-preview',()=>[panel],()=>{pendingFile=undefined;importPreview=null;unlockedRecording=undefined;});handle('lab:confirm-import',()=>[panel],async()=>{if(!pendingFile)throw new Error('Choose a recording first.');await importRecording(pendingFile);pendingFile=undefined;importPreview=null;unlockedRecording=undefined;showManagement();update();return state();});
  handle('lab:management',()=>[panel],management);handle('lab:recordings',()=>[panel],()=>listRecordings());handle('lab:delete-recording',()=>[panel],fileName=>{if(typeof fileName!=='string'||path.basename(fileName)!==fileName||!fileName.toLowerCase().endsWith('.lighthouse'))throw new Error('Invalid recording filename.');const file=path.join(recordingsDirectory(),fileName);if(!existsSync(file))throw new Error('Recording not found.');unlinkSync(file);return listRecordings();});handle('lab:preview-recording',()=>[panel],fileName=>{if(typeof fileName!=='string'||path.basename(fileName)!==fileName||!fileName.toLowerCase().endsWith('.lighthouse'))throw new Error('Invalid recording filename.');return previewRecording(path.join(recordingsDirectory(),fileName));});handle('lab:import',()=>[panel],()=>importRecording());handle('lab:open-recordings',manage,()=>shell.openPath(recordingsDirectory()));handle('lab:shortcuts',all,()=>shortcutRows);
  handle('lab:state',all,state);handle('lab:check-update',all,checkForUpdate);handle('lab:open-update',()=>[panel],openOfficialUpdate);handle('lab:group',all,()=>api('/v1/group'));
- handle('lab:create',()=>[panel],async input=>{if(session)throw new Error('Leave your current group first.');session=await api('/v1/groups',{...input,device:deviceInfo()});save();syncRole();return state();});
- handle('lab:join',()=>[panel],async input=>{if(session)throw new Error('Leave your current group first.');session=await api('/v1/join',{...input,device:deviceInfo()});save();lastSeq=0;lastRecording='';cachedPlan=undefined;preloadPromise=undefined;syncRole();return state();});
+ handle('lab:create',()=>[panel],async input=>{if(session)throw new Error('Leave your current group first.');session=await api('/v1/groups',{...createGroupSchema.parse(input),device:deviceInfo(randomUUID())});save();syncRole();return state();});
+ handle('lab:join',()=>[panel],async input=>{if(session)throw new Error('Leave your current group first.');const request=joinGroupSchema.parse(input);session=await api('/v1/join',{...request,device:deviceInfo(request.code)});save();lastSeq=0;lastRecording='';cachedPlan=undefined;preloadPromise=undefined;syncRole();return state();});
  handle('lab:leave',manage,async()=>{
   if(recordingId)await stop();
   try{await api('/v1/leave',{});}catch(error){
    if(!(error instanceof ApiError)||![401,410].includes(error.status))throw error;
   }
-  clearSessionData();session=undefined;conversation=[];lastStepId='';cachedPlan=undefined;preloadPromise=undefined;save();syncRole();return state();
+  await clearSessionData();session=undefined;conversation=[];lastStepId='';cachedPlan=undefined;preloadPromise=undefined;save();syncRole();return state();
  });
- handle('lab:close',manage,async()=>{if(recordingId)await stop();await api('/v1/group/close',{});clearSessionData();session=undefined;conversation=[];lastStepId='';cachedPlan=undefined;preloadPromise=undefined;save();syncRole();return state();});
- handle('lab:settings',manage,input=>api('/v1/group/settings',input));
- handle('lab:student-limit',()=>[panel],input=>{if(typeof input?.memberId!=='string'||!/^[0-9a-f-]{36}$/i.test(input.memberId))throw new Error('Choose a student first.');return api('/v1/group/students/'+input.memberId+'/prompt-limit',{promptLimit:input.promptLimit});});
+ handle('lab:close',manage,async()=>{if(recordingId)await stop();await api('/v1/group/close',{});await clearSessionData();session=undefined;conversation=[];lastStepId='';cachedPlan=undefined;preloadPromise=undefined;save();syncRole();return state();});
+ handle('lab:settings',manage,input=>api('/v1/group/settings',classroomSettingsSchema.parse(input)));
+ handle('lab:student-limit',()=>[panel],input=>{const {memberId,promptLimit}=overrideLimitSchema.parse(input);return api('/v1/group/students/'+memberId+'/prompt-limit',{promptLimit});});
  handle('lab:copy',manage,()=>{if(session)clipboard.writeText(session.group.code);});
  handle('lab:record',()=>[toolbar],record);handle('lab:pause',()=>[toolbar],async()=>{await pause();return state();});handle('lab:set-display',manage,id=>{if(typeof id==='string'&&(id==='all'||id==='primary'||availableDisplays().some(d=>d.id===id))){selectedDisplayId=id;update();}return state();});
  handle('lab:resume',()=>[toolbar],async()=>{if(stopRequested)throw new Error('Session is finishing. Waiting for sync.');if(!recordingId||recording)throw new Error('No paused recording.');await startRecorder();return state();});
@@ -570,8 +658,16 @@ app.whenReady().then(async()=>{
  syncRole();
  const openedFile=fileArgument(process.argv);if(openedFile)void previewRecording(openedFile).catch(e=>dialog.showErrorBox('Unable to open recording',e.message));
  setInterval(()=>{if(session?.role==='assistant')void management().catch(()=>{});},30000).unref();
- setInterval(()=>{if(recordingId&&!upload&&!permanentSyncError){if(stopRequested)void stop().catch(()=>{});else if(queue.length)void flush().catch(()=>{});}},5000).unref();
- setInterval(()=>{
+ setInterval(()=>{if(recordingId&&!upload&&!permanentSyncError&&Date.now()>=nextUploadAt){if(stopRequested)void stop().catch(()=>{});else if(queue.length)void flush().catch(()=>{});}},5000).unref();
+});
+let buddyTimer:ReturnType<typeof setTimeout>|undefined;
+function scheduleBuddy(){
+ if(buddyTimer)clearTimeout(buddyTimer);
+ buddyTimer=undefined;
+ if(quitting||session?.role!=='student')return;
+ buddyTimer=setTimeout(()=>{buddyTimer=undefined;tickBuddy();scheduleBuddy();},guidePoint?20:75).unref();
+}
+function tickBuddy(){
   if(quitting||!panel||panel.isDestroyed()||!chat||chat.isDestroyed()||!buddy||buddy.isDestroyed())return;
   if(session?.role!=='student'||panel.isFocused()){buddy.hide();buddyPosition=undefined;return;}
   const p=screen.getCursorScreenPoint();
@@ -602,7 +698,7 @@ app.whenReady().then(async()=>{
    setBuddyBoundsIfChanged(bx,by,44,44);
   }
   if(!buddy.isVisible())buddy.showInactive();
- },20).unref();
-});
+}
+
 app.on('window-all-closed',()=>{});
 app.on('before-quit',event=>{if(!quitting){event.preventDefault();void quit();return;}globalShortcut.unregisterAll();nativeClient.close();shortcutHelper?.kill();guideWatcher?.kill();recorder?.kill();});

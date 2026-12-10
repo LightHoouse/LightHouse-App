@@ -14,8 +14,9 @@ class TestFixture {
  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h,int cmd);
  [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
  [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+ [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr context);
  [STAThread] static void Main(string[] args){
-  SetProcessDPIAware();
+  try{if(!SetProcessDpiAwarenessContext(new IntPtr(-4)))SetProcessDPIAware();}catch(EntryPointNotFoundException){SetProcessDPIAware();}
   if(args[0]=="hotkey"){
    foreach(byte modifier in new byte[]{0x10,0x11,0x12,0x5B,0x5C})keybd_event(modifier,0,2,UIntPtr.Zero);
    Thread.Sleep(100);
@@ -30,6 +31,8 @@ class TestFixture {
    var status=new Label{Text="Belum disimpan",Location=new Point(30,150),Width=300};
    save.Click+=(s,e)=>status.Text="Tersimpan";
    form.Controls.Add(save);form.Controls.Add(edit);form.Controls.Add(status);
+   if(args.Length>2&&args[2]=="duplicates")
+     form.Controls.Add(new Button{Name="saveButton",AccessibleName="Simpan",Text="Simpan",Location=new Point(210,30),Width=150});
    string[] ids={"openProject","addData","calculateTotal","reviewResult","exportReport"};
    string[] names={"Buka proyek","Tambah data","Hitung total","Tinjau hasil","Ekspor laporan"};
    for(int i=0;i<ids.Length;i++){var button=new Button{Name=ids[i],AccessibleName=names[i],Text=names[i],Location=new Point(320,20+i*40),Width=140};button.Click+=(s,e)=>status.Text=((Button)s).Text;form.Controls.Add(button);}
@@ -50,6 +53,11 @@ class TestFixture {
   if(args[0]=="move"){MoveWindow(handle,750,350,500,300,true);return;}
   if(args[0]!="hide"&&args[0]!="bounds"){if(IsIconic(handle))ShowWindow(handle,9);keybd_event(0x12,0,0,UIntPtr.Zero);keybd_event(0x12,0,2,UIntPtr.Zero);SetForegroundWindow(handle);Thread.Sleep(250);}
   var root=AutomationElement.FromHandle(handle);
+  if(args[0]=="bounds-at"){
+    var entries=root.FindAll(TreeScope.Descendants,new PropertyCondition(AutomationElement.AutomationIdProperty,args[2]));
+    var b=entries[int.Parse(args[3])].Current.BoundingRectangle;
+    Console.WriteLine("{\"x\":"+(int)b.X+",\"y\":"+(int)b.Y+",\"width\":"+(int)b.Width+",\"height\":"+(int)b.Height+"}");return;
+  }
   if(args[0]=="inspect"){foreach(AutomationElement e in root.FindAll(TreeScope.Descendants,Condition.TrueCondition)){try{var c=e.Current;if(!c.IsOffscreen&&c.ControlType==ControlType.Button)Console.WriteLine(c.AutomationId+" | "+c.Name);}catch{}}return;}
   var element=root.FindFirst(TreeScope.Descendants,new PropertyCondition(AutomationElement.AutomationIdProperty,args[2]));
   if(element==null)throw new Exception("Test control not found");

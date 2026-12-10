@@ -6,7 +6,7 @@
     "dev": "npm run build && electron .",
     "build": "node scripts/build.mjs",
     "check": "tsc -p tsconfig.json --noEmit",
-    "package": "npm run build && electron-builder --win nsis --publish never",
+    "package": "npm run build && node scripts/package-windows.mjs",
     "package:mac": "npm run build && electron-builder --mac dmg zip --publish never",
     "test": "npm run build && playwright test"
   },
@@ -19,7 +19,6 @@
   },
   "main": "dist/main.js",
   "dependencies": {
-    "mqtt": "^5.10.1",
     "zod": "^4.6.7"
   },
   "build": {
@@ -37,6 +36,12 @@
     ],
     "win": {
       "icon": "native/icon.ico",
+      "signtoolOptions": {
+        "signingHashAlgorithms": [
+          "sha256"
+        ],
+        "rfc3161TimeStampServer": "http://timestamp.digicert.com"
+      },
       "target": [
         "nsis"
       ]
@@ -63,7 +68,7 @@
       }
     ]
   },
-  "version": "0.3.34",
+  "version": "0.3.35",
   "description": "Lighthouse guide cursor for computer labs",
   "author": "Lighthouse Team"
 }

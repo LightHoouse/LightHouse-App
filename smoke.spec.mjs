@@ -36,6 +36,22 @@ async function fixture(title,executable=fixturePath,mode){
  return {child,handle};
 }
 const drive=(action,handle,id='saveButton')=>execFileSync(fixturePath,[action,handle,id],{windowsHide:true,timeout:15000});
+test('native resolver uses geometry to disambiguate identical controls',async()=>{
+ const target=await fixture('Duplicate controls fixture',fixturePath,'duplicates');
+ try{
+  const bridge=process.env.LIGHTHOUSE_TEST_EXE?path.join(path.dirname(process.env.LIGHTHOUSE_TEST_EXE),'resources','native','LighthouseBridge.exe'):path.resolve('native/bin/LighthouseBridge.exe');
+  const button={automationId:'saveButton',name:'Simpan',controlType:'Button'};
+  const locate=locator=>JSON.parse(execFileSync(bridge,['resolve',target.handle,Buffer.from(JSON.stringify(locator)).toString('base64')],{windowsHide:true,timeout:15000,encoding:'utf8'}));
+  const ambiguous=locate(button);
+  expect(ambiguous.resolved).toBe(false);
+  const candidate=JSON.parse(execFileSync(fixturePath,['bounds-at',target.handle,'saveButton','1'],{windowsHide:true,timeout:15000,encoding:'utf8'}));
+  const frame=ambiguous.windowBounds;
+  const bbox=[(candidate.x-frame.x)/frame.width,(candidate.y-frame.y)/frame.height,candidate.width/frame.width,candidate.height/frame.height];
+  const resolved=locate({...button,bbox:JSON.stringify(bbox)});
+  expect(resolved.resolved).toBe(true);
+  expect(resolved.bounds).toEqual(candidate);
+ }finally{target.child.kill();}
+});
 test('cursor-first session: full recording, role isolation, Alt+L context, live target and close',async()=>{
  test.setTimeout(180000);
  const owner=await launch(),student=await launch();let target,other,copy;

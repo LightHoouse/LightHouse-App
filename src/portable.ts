@@ -13,7 +13,7 @@ const captureSchema=z.object({surface:z.literal('uia'),preState:observedState.nu
 export const portableStepSchema = z.object({
   eventId:z.string().uuid(), event:z.enum(['click','doubleClick','rightClick','scroll','type','dragDrop','keypress']),
   target, window:z.object({process:text,title:z.string().max(300),url:z.string().max(500).nullish().transform(value=>value?browserOrigin(value):undefined)}).strict(),
-  key:z.string().regex(/^(?:[A-Z]|F(?:[1-9]|1[0-2])|Delete|Escape|Tab|Enter)$/).optional(),
+  key:z.string().regex(/^(?:[A-Z0-9]|F(?:[1-9]|1[0-2])|Delete|Escape|Tab|Enter|Arrow(?:Left|Right|Up|Down)|Home|End|PageUp|PageDown|Plus|Minus)$/).optional(),
   modifiers:z.array(z.enum(['Control','Shift','Alt','Meta','Space'])).max(5).optional(),button:z.enum(['left','right','middle']).optional(),
   scrollDelta:z.tuple([z.number().int().min(-12000).max(12000),z.number().int().min(-12000).max(12000)]).optional(),
   motion:z.object({points:z.array(z.tuple([z.number().min(0).max(1),z.number().min(0).max(1)])).min(2).max(256).optional(),start:z.tuple([z.number().min(0).max(1),z.number().min(0).max(1)]),end:z.tuple([z.number().min(0).max(1),z.number().min(0).max(1)])}).strict().optional(), pointNorm:z.tuple([z.number().min(0).max(1),z.number().min(0).max(1)]).optional(),
