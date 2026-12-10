@@ -77,6 +77,7 @@ test('buildStepInstruction replaces coarse Paint Window wording with clear tool 
     buildStepInstruction(
       {
         event: 'dragDrop',
+        window: { process: 'mspaint' },
         target: { controlType: 'Window', name: 'Untitled - Paint' },
         capture: { preState: { elements: [{ role: 'Button', name: 'Rectangle', selected: true }] } },
       },
@@ -116,6 +117,17 @@ test('isMeaninglessCoarseClick flags stray Window clicks without pointNorm or ac
   assert.equal(isMeaninglessCoarseClick(stray, null), true);
   assert.equal(isMeaninglessCoarseClick(stray, { automationId: '', name: 'Rectangle', controlType: 'Button' }), false);
   assert.equal(isMeaninglessCoarseClick({ ...stray, pointNorm: [0.2, 0.3] }, null), false);
+});
+
+test('normalization keeps cross-app steps and deliberate Undo actions',()=>{
+  const steps=[
+    {event:'click',window:{process:'chrome'},target:{controlType:'Button',name:'Open'}},
+    {event:'dragDrop',window:{process:'code'},target:{controlType:'Pane'},capture:{preState:{elements:[{role:'TabItem',name:'Editor',selected:true}]}}},
+    {event:'click',window:{process:'code'},target:{controlType:'Button',name:'Save'}},
+    {event:'keypress',key:'Z',modifiers:['Control'],window:{process:'code'},target:{controlType:'Edit'}},
+  ];
+  assert.deepEqual(normalizeStepFlow(steps,'chrome'),steps);
+  assert.equal(buildStepInstruction(steps[1],null,''),'Drag on the workspace following the blue cursor.');
 });
 
 test('normalizeStepFlow reproduces exact 4 Paint shapes (Rectangle, Rounded rectangle, Triangle, Right triangle) and prunes undone Polygon', () => {

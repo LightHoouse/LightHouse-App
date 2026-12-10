@@ -161,7 +161,12 @@ export function matchStudentElement(
  * Find the currently active/selected tool name from preState (e.g. "Rectangle", "Polygon", "Pencil")
  * so dragDrop instructions can say what shape/tool is being drawn instead of "Drag pada Untitled - Paint."
  */
+function isPaintStep(step:any):boolean {
+  return /^mspaint(?:\.exe)?$/i.test(String(step?.window?.process || ''));
+}
+
 export function detectActiveTool(step: any): string {
+  if (!isPaintStep(step)) return '';
   const pre: SnapshotElement[] = Array.isArray(step?.capture?.preState?.elements) ? step.capture.preState.elements : [];
   for (const el of pre) {
     const name = String(el?.name || '').trim();
@@ -229,8 +234,8 @@ function isLauncherProcess(processName: string): boolean {
 
 /**
  * Plan the entire recorded session ONCE into a clean, accurate step flow:
- * 1. Filter to the active app (skipping Windows Search launcher steps when already inside the app).
- * 2. Prune undone dragDrop actions (a dragDrop followed by Ctrl+Z before the next dragDrop).
+ * 1. Skip leading Windows launcher steps when the first app is already active.
+ * 2. Prune immediately undone Paint drag actions.
  * 3. Before every dragDrop on a coarse canvas, ensure the exact tool active in preState
  *    (e.g. Rectangle, Rounded rectangle, Triangle, Right triangle) is selected right before it,
  *    replacing stray/mistaken clicks (like an accidental Polygon click) and deduplicating repeats.
@@ -238,28 +243,17 @@ function isLauncherProcess(processName: string): boolean {
 export function normalizeStepFlow(rawSteps: any[], activeProcess = ''): any[] {
   if (!Array.isArray(rawSteps) || !rawSteps.length) return [];
   const proc = (activeProcess || '').toLowerCase();
-  const inApp = proc && !isLauncherProcess(proc)
-    ? rawSteps.filter(s => String(s?.window?.process || '').toLowerCase() === proc)
-    : [];
-  const source = inApp.length ? inApp : rawSteps;
+  const firstApp = rawSteps.findIndex(step => !isLauncherProcess(String(step?.window?.process || '')));
+  const alreadyInFirstApp = firstApp >= 0 && proc === String(rawSteps[firstApp]?.window?.process || '').toLowerCase();
+  const source = alreadyInFirstApp ? rawSteps.slice(firstApp) : rawSteps;
 
-  // Step 1: prune undone drags (dragDrop + subsequent Ctrl+Z before next dragDrop)
   const kept: any[] = [];
   for (const step of source) {
-    if (isUndoStep(step)) {
-      let lastDragIdx = -1;
-      for (let i = kept.length - 1; i >= 0; i--) {
-        if (kept[i]?.event === 'dragDrop') { lastDragIdx = i; break; }
-      }
-      if (lastDragIdx >= 0) {
-        // Also drop the immediately preceding tool-select click if it only set up the undone drag
-        let cutFrom = lastDragIdx;
-        if (cutFrom > 0 && kept[cutFrom - 1]?.event !== 'dragDrop' && isCoarseTarget(kept[cutFrom - 1])) {
-          cutFrom -= 1;
-        }
-        kept.splice(cutFrom);
-        continue;
-      }
+    if (isPaintStep(step) && isMeaninglessCoarseClick(step, inferActivatedTarget(step))) continue;
+    const previous = kept.at(-1);
+    if (isPaintStep(step) && isPaintStep(previous) && isUndoStep(step) && previous.event === 'dragDrop') {
+      kept.pop();
+      continue;
     }
     kept.push(step);
   }
@@ -272,7 +266,8 @@ export function normalizeStepFlow(rawSteps: any[], activeProcess = ''): any[] {
     const inferred = inferActivatedTarget(step);
     if (isMeaninglessCoarseClick(step, inferred)) continue;
 
-    if (step.event === 'dragDrop' && isCoarseTarget(step)) {
+    if (i > 0 && step.window?.process !== kept[i - 1]?.window?.process) lastSelectedTool = '';
+    if (isPaintStep(step) && step.event === 'dragDrop' && isCoarseTarget(step)) {
       const requiredTool = detectActiveTool(step);
       if (requiredTool) {
         // If previous planned step was a coarse tool-select click for a DIFFERENT tool
@@ -299,12 +294,13 @@ export function normalizeStepFlow(rawSteps: any[], activeProcess = ''): any[] {
       continue;
     }
 
-    if (inferred?.name) {
+    if (isPaintStep(step) && inferred?.name) {
       // Skip duplicate consecutive selection of the exact same tool
       if (lastSelectedTool.toLowerCase() === inferred.name.toLowerCase()) continue;
       // If the very next dragDrop uses a DIFFERENT tool, don't emit this mistaken tool click
       let nextDragTool = '';
       for (let j = i + 1; j < kept.length; j++) {
+        if (!isPaintStep(kept[j])) break;
         if (kept[j]?.event === 'dragDrop') { nextDragTool = detectActiveTool(kept[j]); break; }
         if (inferActivatedTarget(kept[j])?.name) break;
       }
@@ -375,7 +371,7 @@ function titleTokens(text: string): Set<string> {
   return new Set(
     (text || '')
       .toLowerCase()
-      .split(/[^a-z0-9]+/)
+      .split(/[^\p{L}\p{N}]+/u)
       .filter(w => w.length >= 3 && !['the', 'and', 'for', 'with', 'new', 'tab', 'page', 'home', 'untitled'].includes(w)),
   );
 }

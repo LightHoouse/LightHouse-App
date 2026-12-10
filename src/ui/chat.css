@@ -32,3 +32,4 @@
 .thinking-dots{display:flex;align-items:center;gap:4px;height:24px}.thinking-dots i{width:5px;height:5px;background:#a27ac9;border-radius:50%;animation:thinking 1.2s ease-in-out infinite}.thinking-dots i:nth-child(2){animation-delay:.15s}.thinking-dots i:nth-child(3){animation-delay:.3s}@keyframes thinking{0%,60%,100%{opacity:.35;transform:translateY(0)}30%{opacity:1;transform:translateY(-3px)}}@media(prefers-reduced-motion:reduce){.thinking-dots i{animation:none;opacity:.7}}
 
 .above .cursor-chat{flex-direction:column-reverse}.left #ask-form.ask-pill{align-self:flex-end;border-radius:16px 0 16px 16px}.above #ask-form.ask-pill{border-radius:16px 16px 16px 0}.above.left #ask-form.ask-pill{border-radius:16px 16px 0 16px}
+.continue-step{display:block;margin-top:8px;padding:4px 9px;border:1px solid #d9d2f6;border-radius:7px;background:#f6f3ff;color:#44338d;cursor:pointer}.continue-step:focus-visible{outline:2px solid #44338d;outline-offset:2px}

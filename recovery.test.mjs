@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {RecorderStore} from './dist/recorder-store.js';
 import {verifyOutcome} from './dist/outcome.js';
+import {decryptSharedRecording,encryptSharedRecording,isSharedRecording} from './dist/shared-recording.js';
 test('journal survives restart and ignores interrupted temporary replacement',()=>{
  const dir=mkdtempSync(path.join(tmpdir(),'lighthouse-journal-'));const file=path.join(dir,'state');
  const encrypt=s=>Buffer.from(s).map(b=>b^121);const decrypt=b=>b.map(v=>v^121).toString();
@@ -30,9 +31,23 @@ test('portable files validate before import and merge enrichments without secret
  const step={eventId:'c1c5a0d1-cfa1-42b8-8d18-3b34d2c054f1',event:'dragDrop',target:{automationId:'canvas',name:'Canvas',controlType:'Pane'},window:{process:'fixture',title:'Practice'},timestamp:1,motion:{start:[.2,.2],end:[.8,.8]},enrichment:false};
  const data={format:'lighthouse-recording',version:1,name:'Lesson',createdAt:1,steps:[step]};
  assert.equal(portableSchema.parse(JSON.parse(JSON.stringify(data))).steps[0].event,'dragDrop');
+ assert.equal(portableSchema.safeParse({...data,steps:[{...step,window:{process:'chrome',title:'Example',url:'https://example.com'}}]}).success,true);
  assert.equal(portableSchema.safeParse({...data,token:'secret'}).success,false);
  assert.equal(portableSchema.safeParse({...data,steps:[step,step]}).success,false);
  assert.equal(portableSchema.safeParse({...data,steps:[{...step,typedText:'secret'}]}).success,false);
  assert.equal(portableSchema.safeParse({...data,steps:[{...step,motion:{start:[-1,0],end:[1,1]}}]}).success,false);
  const events=[];mergeEvent(events,step);mergeEvent(events,{...step,enrichment:true,capture:{postState:{elements:[]}}});assert.equal(events.length,1);assert.equal(events[0].enrichment,false);assert.deepEqual(events[0].capture.postState.elements,[]);
+});
+
+test('encrypted copies require the correct passphrase and reject tampering',async()=>{
+ const contents=JSON.stringify({name:'Private lesson'});
+ const passphrase='a long test passphrase';
+ const payload=await encryptSharedRecording(contents,passphrase);
+ assert.equal(isSharedRecording(payload),true);
+ assert.equal(payload.includes(Buffer.from(contents)),false);
+ assert.equal(await decryptSharedRecording(payload,passphrase),contents);
+ await assert.rejects(decryptSharedRecording(payload,'wrong test passphrase'),/Incorrect passphrase/);
+ const tampered=Buffer.from(payload);
+ tampered[tampered.length-1]^=1;
+ await assert.rejects(decryptSharedRecording(tampered,passphrase),/damaged recording/);
 });

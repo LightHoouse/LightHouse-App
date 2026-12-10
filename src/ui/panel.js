@@ -1,35 +1,139 @@
 const $=id=>document.getElementById(id),api=window.lighthouse;let mode='join',current,busy=false,page='home',classroom,selectedMember;
-function setMode(value){mode=value;for(const kind of ['join','create']){$(`${kind}-tab`).setAttribute('aria-selected',String(kind===mode));$(`${kind}-fields`).hidden=kind!==mode;}$('enter').replaceChildren(document.createTextNode(mode==='join'?'Join ':'Create group '),Object.assign(document.createElement('span'),{textContent:'\u2197'}));$('entry-note').textContent=mode==='join'?'Your name, local IP, and questions are visible to the lab assistant.':'Record a demonstration session. Typed text is never stored.';$('error').textContent='';}
-function state(s){current=s;if(s.version)$('app-version').textContent='Lighthouse v'+s.version;if(s.update){$('update-status').textContent=s.update.error||(!s.update.checkedAt?'Not checked yet':s.update.available?'Available: v'+s.update.latest:s.update.latest?'Up to date (v'+s.update.latest+')':'Not checked yet');$('open-update').textContent=s.update.available?'Update now to v'+s.update.latest:'Open official downloads';}$('recordings-nav').hidden=s.session?.role!=='assistant';$('settings-nav').hidden=false;$('manage-nav').hidden=s.session?.role!=='assistant';if(page!=='home')return;$('welcome').hidden=!!s.session;$('room').hidden=!s.session;if(!s.session)return;const owner=s.session.role==='assistant';$('role').textContent=owner?'LAB ASSISTANT':'CONNECTED';$('group-title').textContent=s.session.group.name;$('group-code').textContent=s.session.group.code;$('close-group').hidden=!owner;$('ask-setting').hidden=!owner;$('return-recorder').hidden=!owner;$('open-chat').hidden=owner;$('hotkey-note').textContent=owner?'Activity is recorded only while Record is active.':s.hotkey?'Press Alt + L in any application.':'Alt + L is in use by another app. Open chat from here.';}
+function setMode(value){mode=value;for(const kind of ['join','create']){$(`${kind}-tab`).setAttribute('aria-selected',String(kind===mode));$(`${kind}-fields`).hidden=kind!==mode;}$('enter').replaceChildren(document.createTextNode(mode==='join'?'Join ':'Create group '),Object.assign(document.createElement('span'),{textContent:'\u2197'}));$('entry-note').textContent=mode==='join'?'The lab assistant can see your name, local IP, questions, and tutorial progress.':'Record a demonstration session. Typed text is never stored.';$('error').textContent='';}
+function state(s){current=s;if(s.version)$('app-version').textContent='Lighthouse v'+s.version;if(s.update){$('update-status').textContent=s.update.error||(!s.update.checkedAt?'Not checked yet':s.update.available?'Available: v'+s.update.latest:s.update.latest?'Up to date (v'+s.update.latest+')':'Not checked yet');$('open-update').textContent='Open official downloads';}$('recordings-nav').hidden=s.session?.role!=='assistant';$('settings-nav').hidden=false;$('manage-nav').hidden=s.session?.role!=='assistant';if(page!=='home')return;$('welcome').hidden=!!s.session;$('room').hidden=!s.session;if(!s.session)return;const owner=s.session.role==='assistant';$('role').textContent=owner?'LAB ASSISTANT':'CONNECTED';$('group-title').textContent=s.session.group.name;$('group-code').textContent=s.session.group.code;$('close-group').hidden=!owner;$('ask-setting').hidden=!owner;$('return-recorder').hidden=!owner;$('open-chat').hidden=owner;$('hotkey-note').textContent=owner?'Activity is recorded only while Record is active.':s.hotkey?'Press Alt + L in any application.':'Alt + L is in use by another app. Open chat from here.';}
 async function act(fn){if(busy)return;busy=true;$('error').textContent='';$('enter').disabled=true;try{await fn();}catch(e){$('error').textContent=e.message.replace(/^Error invoking remote method '[^']+': Error: /,'');}finally{busy=false;$('enter').disabled=false;}}
-async function refresh(){if(!current?.session)return;const g=await api.group();$('member-count').textContent=`${g.members.length} ${g.members.length===1?'person':'people'} in this group`;$('members').replaceChildren(...g.members.map(m=>{const el=document.createElement('span');el.className='person';el.textContent=m.name;return el;}));$('ask-enabled').checked=g.group.askEnabled;}
+function readLimit(id){const value=$(id).value.trim();return value===''?null:Number(value);}
+async function refresh(){if(!current?.session)return;const g=await api.group();$('member-count').textContent=`${g.members.length} ${g.members.length===1?'person':'people'} in this group`;$('members').replaceChildren(...g.members.map(m=>{const el=document.createElement('span');el.className='person';el.textContent=m.name;return el;}));$('ask-enabled').checked=g.group.askEnabled;
+ const note=$('student-prompt-usage'),usage=g.promptUsage;
+ note.hidden=g.role!=='student'||!usage;
+ if(usage)note.textContent=g.group.askEnabled===false?'Student questions are paused.':usage.limit===null?'No prompt limit':Math.max(0,usage.limit-usage.used)+' of '+usage.limit+' prompts left';}
 $('join-tab').onclick=()=>setMode('join');$('create-tab').onclick=()=>setMode('create');
-$('entry').onsubmit=e=>{e.preventDefault();act(async()=>{const input={name:$('name').value.trim()};state(await (mode==='join'?api.join({...input,code:$('code').value.trim().toUpperCase()}):api.create({...input,groupName:$('group-name').value.trim()||'Lab Session'})));await refresh();});};
+$('entry').onsubmit=e=>{e.preventDefault();act(async()=>{const input={name:$('name').value.trim()};state(await (mode==='join'?api.join({...input,code:$('code').value.trim().toUpperCase()}):api.create({...input,groupName:$('group-name').value.trim()||'Lab Session',promptLimit:readLimit('create-prompt-limit')})));await refresh();});};
 $('copy-code').onclick=()=>act(async()=>{await api.copy();$('copy-label').textContent='Copied';setTimeout(()=>$('copy-label').textContent='Copy',1600);});
 $('leave').onclick=()=>act(async()=>state(await api.leave()));$('close-group').onclick=()=>act(async()=>{if(confirm('Close session for all members?'))state(await api.close());});
 $('ask-enabled').onchange=()=>act(()=>api.settings({askEnabled:$('ask-enabled').checked}));
 $('open-chat').onclick=()=>act(async()=>{await api.hidePanel();await api.openChat();});$('return-recorder').onclick=()=>api.hidePanel();$('window-close').onclick=()=>api.hidePanel();
-api.onState(s=>{state(s);refresh().catch(()=>{});});act(async()=>{state(await api.state());await refresh();});
+api.onState(s=>{
+ const changed=current?.session?.group.groupId!==s.session?.group.groupId;
+ state(s);
+ if(changed&&!document.hidden)void refresh().catch(()=>{});
+});
+act(async()=>{state(await api.state());await refresh();});
 setInterval(()=>{if(!document.hidden&&!busy)refresh().catch(()=>{});},5000);
 
-function navigate(value){page=value;for(const id of ['welcome','room','management','member-detail','shortcuts-page','import-page','settings-page','recordings-page'])$(id).hidden=true;if(value==='home')state(current);else $(value).hidden=false;}
+function navigate(value){page=value;for(const id of ['welcome','room','management','member-detail','shortcuts-page','import-page','settings-page','recordings-page'])$(id).hidden=true;if(value==='home'){if(current)state(current);}else $(value).hidden=false;}
 function initials(name){return name.trim().split(/\s+/).slice(0,2).map(s=>s[0]).join('').toUpperCase();}
-function renderMember(member){selectedMember=member;const questions=classroom.questions.filter(q=>q.memberId===member.memberId);$('detail-avatar').textContent=initials(member.name);$('detail-name').textContent=member.name;$('detail-ip').textContent='Local IP '+(member.device?.localIps?.join(', ')||'not available yet');$('detail-count').textContent=questions.length+(questions.length===1?' question':' questions');$('management-questions').replaceChildren(...questions.map(q=>{const card=document.createElement('button');card.type='button';card.className='question-item';const time=document.createElement('time');time.textContent=new Date(q.at).toLocaleString('en-US',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});const text=document.createElement('p');text.textContent=q.question;const hint=document.createElement('small');hint.textContent=q.answer?'View answer':'Answer not saved yet';const answer=document.createElement('p');answer.className='question-answer';answer.hidden=true;answer.textContent=q.answer||'Detailed answer is not available for this question yet.';card.append(time,text,hint,answer);card.onclick=()=>{answer.hidden=!answer.hidden;card.classList.toggle('expanded',!answer.hidden);};return card;}));if(!questions.length){const empty=document.createElement('p');empty.className='empty-state';empty.textContent='No questions from this student yet.';$('management-questions').append(empty);}navigate('member-detail');}
-async function management(){classroom=await api.management();$('management-status').textContent=(classroom.offline?'Offline - local cache':'Synced')+' / '+new Date(classroom.savedAt).toLocaleTimeString('en-US',{hour:'2-digit',minute:'2-digit'});const members=classroom.members.filter(m=>m.role==='student');for(const q of classroom.questions)if(!members.some(m=>m.memberId===q.memberId))members.push({memberId:q.memberId,name:q.name,device:q.device,left:true});$('management-members').replaceChildren(...members.map(m=>{const row=document.createElement('button');row.className='member-row';const avatar=document.createElement('span');avatar.className='avatar';avatar.textContent=initials(m.name);const info=document.createElement('span');info.className='member-info';const name=document.createElement('strong');name.textContent=m.name;const ip=document.createElement('small');ip.textContent=(m.device?.localIps?.join(', ')||'IP unavailable')+(m.left?' / left':'');info.append(name,ip);const count=document.createElement('span');count.className='question-count';const qCount=classroom.questions.filter(q=>q.memberId===m.memberId).length;count.textContent=qCount+(qCount===1?' question':' questions');const arrow=document.createElement('span');arrow.textContent='\u203a';row.append(avatar,info,count,arrow);row.onclick=()=>renderMember(m);return row;}));if(!members.length)$('management-members').textContent='No students yet. Share the group code to get started.';const state=await api.state();$('session-summary').hidden=!state.lastExport;$('session-summary-text').textContent=state.uploaded+' actions / .lighthouse file ready to share';if(page==='member-detail'&&selectedMember)renderMember(selectedMember);}
+function renderMember(member){selectedMember=member;const field=$('student-limit');field.value=member.promptLimitOverride??'';renderMemberProgress(member);const questions=classroom.questions.filter(q=>q.memberId===member.memberId);$('detail-avatar').textContent=initials(member.name);$('detail-name').textContent=member.name;$('detail-ip').textContent='Local IP '+(member.device?.localIps?.join(', ')||'not available yet');$('detail-count').textContent=questions.length+(questions.length===1?' question':' questions');$('management-questions').replaceChildren(...questions.map(q=>{const card=document.createElement('button');card.type='button';card.className='question-item';const time=document.createElement('time');time.textContent=new Date(q.at).toLocaleString('en-US',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});const text=document.createElement('p');text.textContent=q.question;const hint=document.createElement('small');hint.textContent=q.answer?'View answer':'Answer not saved yet';const answer=document.createElement('p');answer.className='question-answer';answer.hidden=true;answer.textContent=q.answer||'Detailed answer is not available for this question yet.';card.append(time,text,hint,answer);card.onclick=()=>{answer.hidden=!answer.hidden;card.classList.toggle('expanded',!answer.hidden);};return card;}));if(!questions.length){const empty=document.createElement('p');empty.className='empty-state';empty.textContent='No questions from this student yet.';$('management-questions').append(empty);}navigate('member-detail');}
+const blockers={app:'App needs attention',page:'Page needs attention',target:'Target unavailable',lost:'Target changed'};
+function studentProgress(member){
+ const progress=member.guideProgress;
+ if(member.left)return 'Left the group';
+ if(!progress)return 'No tutorial activity yet';
+ const minutes=Math.floor(Math.max(0,Date.now()-progress.at)/60_000);
+ const waiting=minutes>=2?'Waiting '+minutes+' min':'Waiting for action';
+ const state=progress.state==='blocked'?blockers[progress.reason]||'Needs attention':progress.state==='completed'?'Completed':waiting;
+ return [state,'Step '+progress.seq,progress.target,progress.app].filter(Boolean).join(' ? ');
+}
+function usageText(member){
+ const used=member.promptsUsed??0,limit=member.promptLimitOverride??classroom.group?.promptLimit??null;
+ return limit===null?used+' prompts used / unlimited':used+' of '+limit+' prompts used';
+}
+function renderMemberProgress(member){
+ const progress=member.guideProgress;
+ $('detail-progress').textContent=studentProgress(member);
+ $('detail-sampled-at').textContent=progress?'Last update '+new Date(progress.at).toLocaleTimeString():'';
+ $('detail-limit-usage').textContent=usageText(member);
+ $('student-limit-form').hidden=Boolean(member.left);
+}
+async function management(){
+ classroom=await api.management();
+ $('management-status').textContent=(classroom.offline?'Offline - local cache':'Synced')+' / '+new Date(classroom.savedAt).toLocaleTimeString('en-US',{hour:'2-digit',minute:'2-digit'});
+ const groupLimit=$('group-prompt-limit');
+ if(!groupLimit.dataset.edited)groupLimit.value=classroom.group?.promptLimit??'';
+ const members=classroom.members.filter(m=>m.role==='student');
+ for(const q of classroom.questions)if(!members.some(m=>m.memberId===q.memberId))members.push({memberId:q.memberId,name:q.name,device:q.device,left:true});
+ members.sort((a,b)=>Number(b.guideProgress?.state==='blocked')-Number(a.guideProgress?.state==='blocked')||(b.guideProgress?.at??0)-(a.guideProgress?.at??0));
+ $('management-members').replaceChildren(...members.map(member=>{
+  const row=document.createElement('button');row.className='member-row';
+  const avatar=document.createElement('span');avatar.className='avatar';avatar.textContent=initials(member.name);
+  const info=document.createElement('span');info.className='member-info';
+  const name=document.createElement('strong');name.textContent=member.name;
+  const progress=document.createElement('small');progress.className='member-progress';
+  progress.dataset.blocked=String(member.guideProgress?.state==='blocked');progress.textContent=studentProgress(member);
+  info.append(name,progress);
+  const count=document.createElement('span');count.className='question-count';count.textContent=usageText(member);
+  const arrow=document.createElement('span');arrow.textContent='›';row.append(avatar,info,count,arrow);
+  row.onclick=()=>renderMember(member);return row;
+ }));
+ if(!members.length)$('management-members').textContent='No students yet. Share the group code to get started.';
+ if(page==='member-detail'&&selectedMember){
+  const latest=members.find(member=>member.memberId===selectedMember.memberId);
+  if(latest){selectedMember=latest;renderMemberProgress(latest);}
+ }
+ const currentState=await api.state();
+ $('session-summary').hidden=!currentState.lastExport;
+ $('session-summary-text').textContent=currentState.uploaded+' actions / encrypted local archive';
+}
+$('group-prompt-limit').oninput=()=>{$('group-prompt-limit').dataset.edited='true';};
+$('class-prompt-form').onsubmit=event=>{
+ event.preventDefault();
+ void act(async()=>{
+  await api.settings({promptLimit:readLimit('group-prompt-limit')});
+  delete $('group-prompt-limit').dataset.edited;
+  await management();
+ });
+};
+$('student-limit-form').onsubmit=event=>{
+ event.preventDefault();
+ if(!selectedMember)return;
+ void act(async()=>{
+  await api.setStudentLimit({memberId:selectedMember.memberId,promptLimit:readLimit('student-limit')});
+  await management();
+ });
+};
 $('member-back').onclick=()=>navigate('management');
 $('manage-nav').onclick=()=>act(async()=>{navigate('management');await management();});$('recordings-nav').onclick=()=>act(showRecordings);$('settings-nav').onclick=()=>act(openSettings);$('manage-back').onclick=()=>navigate('home');$('refresh-management').onclick=()=>act(management);$('recordings-back').onclick=()=>navigate('home');$('recordings-open-folder').onclick=()=>act(()=>api.openRecordings());$('open-recordings').onclick=()=>act(()=>api.openRecordings());$('import-recording').onclick=()=>act(showRecordings);$('recordings-import').onclick=()=>act(async()=>{previewBack='recordings-page';await api.chooseImport();});
 $('shortcuts-nav').onclick=()=>act(async()=>{navigate('shortcuts-page');const rows=await api.shortcuts();$('shortcut-list').replaceChildren(...rows.map(s=>{const row=document.createElement('div');row.className='shortcut-row';const label=document.createElement('span');label.textContent=s.label+(s.available===false?' (in use by another app)':'');const key=document.createElement('kbd');key.textContent=s.key;row.append(label,key);return row;}));});$('shortcuts-back').onclick=()=>navigate('home');
-setInterval(()=>{if(['management','member-detail'].includes(page)&&!document.hidden)management().catch(()=>{});},10000);
+setInterval(()=>{if(['management','member-detail'].includes(page)&&!document.hidden&&!busy)management().catch(()=>{});},10000);
 
 api.onShortcuts(()=>$('shortcuts-nav').click());
 
 api.onManagement(()=>{navigate('management');void management().catch(e=>$('error').textContent=e.message);});
 
-api.onPanel(()=>navigate('home'));
+api.onPanel(()=>{navigate('home');void refresh().catch(()=>{});});
 
 let previewBack='home';
-async function showImport(){const s=await api.state(),p=s.importPreview;if(!p)return;navigate('import-page');$('import-name').textContent=p.name;$('import-file').textContent=p.fileName;$('import-facts').textContent=p.actions+' actions / '+p.apps.join(', ')+' / '+new Date(p.createdAt).toLocaleDateString('en-US');const ready=s.session?.role==='assistant'&&!s.recordingId;$('confirm-import').disabled=!ready;$('import-context').textContent=ready?'Will be added to '+s.session.group.name+'. Original recording remains intact.':s.recordingId?'Stop the active recording before importing.':'Create a group as an assistant first, then reopen this file.';}
-api.onImportPreview(()=>{void showImport();});$('confirm-import').onclick=()=>act(()=>api.confirmImport());$('import-back').onclick=()=>act(async()=>{if(previewBack==='recordings-page')await showRecordings();else navigate('home');});
+async function showImport(){
+ const s=await api.state(),p=s.importPreview;
+ if(!p)return;
+ navigate('import-page');
+ const locked=Boolean(p.locked),canShare=!locked&&s.session?.role==='assistant';
+ $('archive-passphrase').value='';
+ $('recording-password').hidden=!locked&&!canShare;
+ $('unlock-recording').hidden=!locked;
+ $('share-recording').hidden=!canShare;
+ $('archive-password-note').textContent=locked?'Enter the passphrase provided by the sender.':'Use a passphrase of at least 12 characters. Give it to the recipient separately.';
+ $('import-name').textContent=locked?'Encrypted recording':p.name;
+ $('import-file').textContent=p.fileName;
+ $('import-facts').textContent=locked?'':p.actions+' actions / '+p.apps.join(', ')+' / '+new Date(p.createdAt).toLocaleDateString('en-US');
+ const ready=!locked&&s.session?.role==='assistant'&&!s.recordingId;
+ $('confirm-import').hidden=locked;
+ $('confirm-import').disabled=!ready;
+ $('import-context').textContent=locked?'':ready?'Will be added to '+s.session.group.name+'. Original recording remains intact.':s.recordingId?'Stop the active recording before importing.':'Create a group as an assistant first, then reopen this file.';
+ if(locked)$('archive-passphrase').focus();
+}
+$('unlock-recording').onclick=()=>act(async()=>{
+ const passphrase=$('archive-passphrase').value;
+ $('archive-passphrase').value='';
+ await api.unlockRecording(passphrase);
+});
+$('share-recording').onclick=()=>act(async()=>{
+ const passphrase=$('archive-passphrase').value;
+ $('archive-passphrase').value='';
+ const result=await api.shareRecording(passphrase);
+ if(result.saved)$('archive-password-note').textContent='Encrypted copy saved.';
+});
+api.onImportPreview(()=>{void showImport();});$('confirm-import').onclick=()=>act(()=>api.confirmImport());$('import-back').onclick=()=>act(async()=>{await api.closeRecordingPreview();$('archive-passphrase').value='';if(previewBack==='recordings-page')await showRecordings();else navigate('home');});
 
 async function showRecordings(){
  const rows=await api.recordings();navigate('recordings-page');const list=$('recordings-list');list.className='recording-list';list.replaceChildren();
@@ -55,4 +159,4 @@ async function openSettings(){appearance=await api.cursor();navigate('settings-p
 $('settings-header').onclick=()=>act(openSettings);
 
 $('check-update').onclick=()=>act(async()=>{$('update-status').textContent='Checking for updates...';const result=await api.checkUpdate();state({...current,update:result});});
-$('open-update').onclick=()=>act(async()=>{if(current?.update?.available){$('update-status').textContent='Downloading installer v'+current.update.latest+'...';await api.installUpdate();}else{await api.openUpdate();}});
+$('open-update').onclick=()=>act(()=>api.openUpdate());

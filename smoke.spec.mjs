@@ -4,6 +4,7 @@ import {createInterface} from 'node:readline';
 import {mkdtempSync,mkdirSync,copyFileSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
+import {localCrypto} from './dist/local-crypto.js';
 
 let backend, fixturePath, otherFixturePath;
 const backendUrl=process.env.LIGHTHOUSE_E2E_URL || 'http://127.0.0.1:43129';
@@ -45,7 +46,7 @@ test('cursor-first session: full recording, role isolation, Alt+L context, live 
   await expect(bar.locator('#record')).toBeVisible();
   await expect(bar.locator('#copy')).toHaveText(/^[A-Z0-9]{8}$/);
   const code=await bar.locator('#copy').innerText();
-  await s.locator('#name').fill('Mahasiswa E2E');await s.locator('#code').fill('ZZZZZZZZ');await s.locator('#enter').click();await expect(s.locator('#error')).toContainText('not found');
+  await s.locator('#name').fill('Mahasiswa E2E');await s.locator('#code').fill('ZZZZZZZZ');await s.locator('#enter').click();await expect(s.locator('#error')).toContainText(/not found|tidak ditemukan/i);
   await s.locator('#code').fill(code);await s.locator('#enter').click();
   await expect.poll(()=>s.evaluate(()=>window.lighthouse.state().then(s=>s.hotkey))).toBe(true);
   expect(await student.application.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().find(w=>w.getTitle()==='Lighthouse').isVisible())).toBe(false);
@@ -86,8 +87,20 @@ test('cursor-first session: full recording, role isolation, Alt+L context, live 
   const pos=await student.application.evaluate(()=>globalThis.chatOpeningPosition);
   expect(pos.bounds.x).toBeGreaterThanOrEqual(pos.area.x);expect(pos.bounds.x+pos.bounds.width).toBeLessThanOrEqual(pos.area.x+pos.area.width);expect(Math.abs(pos.bounds.x-pos.cursor.x)).toBeLessThan(400);
   await c.locator('#question').fill(process.env.LIGHTHOUSE_E2E_URL?'Bagaimana caranya menyimpan dokumen saya?':'Simpan');await c.locator('#question').press('Enter');
-  await expect(c.locator('.target-found')).toBeVisible({timeout:70000});if(process.env.LIGHTHOUSE_E2E_URL)await expect(c.locator('.message.assistant').last()).toHaveAttribute('data-source','ai');
-  if(process.env.LIGHTHOUSE_E2E_URL){expect(Number(await c.locator('.message.assistant').last().getAttribute('data-deltas'))).toBeGreaterThan(0);await expect(c.locator('.message.assistant').last()).toHaveAttribute('data-streaming','false');}
+  await expect(c.locator('.target-found, .continue-step').last()).toBeVisible({timeout:70000});
+  const appSwitch=c.getByRole('button',{name:'Continue step'});
+  if(await appSwitch.isVisible()){
+   await expect(c.locator('#messages')).toContainText('LighthouseOtherFixture');
+   expect(await s.evaluate(()=>window.lighthouse.state().then(s=>s.guidePoint))).toBeNull();
+   drive('focus',other.handle);drive('hotkey','0');
+   await expect(c.locator('#context')).toHaveText('LighthouseOtherFixture');
+   await appSwitch.click();
+  }else if(process.env.LIGHTHOUSE_E2E_URL){
+   await expect(c.locator('.message.assistant').last()).toHaveAttribute('data-source','ai');
+   expect(Number(await c.locator('.message.assistant').last().getAttribute('data-deltas'))).toBeGreaterThan(0);
+   await expect(c.locator('.message.assistant').last()).toHaveAttribute('data-streaming','false');
+  }
+  await expect(c.locator('.target-found')).toBeVisible();
   await expect.poll(()=>s.evaluate(()=>window.lighthouse.state().then(s=>!!s.guidePoint))).toBe(true);
   await expect.poll(()=>student.application.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().find(w=>w.getTitle()==='Lighthouse Buddy').isVisible())).toBe(true);
   expect(await student.application.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().find(w=>w.getTitle()==='Lighthouse Highlight').isVisible())).toBe(false);
@@ -100,7 +113,7 @@ test('cursor-first session: full recording, role isolation, Alt+L context, live 
   await bar.locator('#group').click();await expect(a.locator('#group-code')).toHaveText(code);a.once('dialog',d=>d.accept());await a.locator('#close-group').click();await expect(a.locator('#welcome')).toBeVisible();
   await c.evaluate(()=>window.lighthouse.hideChat());await expect.poll(()=>student.application.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().find(w=>w.getTitle()==='Lighthouse Chat').isVisible())).toBe(false);
   drive('focus',copy.handle);drive('hotkey','0');await expect(c.locator('#question')).toBeFocused();
-  await c.locator('#question').fill('Simpan');await c.locator('#question').press('Enter');await expect(c.locator('.message.failed').last()).toContainText('closed');
+  await c.locator('#question').fill('Simpan');await c.locator('#question').press('Enter');await expect(c.locator('.message.failed').last()).toContainText(/closed|ditutup/i);
  }finally{for(const client of [owner,student,...(typeof previewClient!=='undefined'&&previewClient?[previewClient]:[])]){const p=client.application.process();if(p.exitCode===null)try{execFileSync('taskkill',['/pid',String(p.pid),'/t','/f'],{stdio:'ignore'});}catch{}}target?.child.kill();other?.child.kill();copy?.child.kill();}
 });
 
@@ -129,7 +142,7 @@ test('offline action queue survives process crash and uploads once after restart
 test('portable session, local management, shortcuts and native drag/scroll guidance',async()=>{
  test.setTimeout(180000);let owner=await launch(),student=await launch(),target,copy,previewClient;
  try{
-  const a=owner.panel,s=student.panel;await a.evaluate(()=>document.fonts.ready);expect(await a.locator('body').evaluate(el=>getComputedStyle(el).fontFamily)).toContain('Quicksand');await a.screenshot({path:'test-results/welcome.png'});await a.locator('#create-tab').click();await a.locator('#name').fill('Gesture assistant');await a.locator('#enter').click();
+  const a=owner.panel,s=student.panel;await a.evaluate(()=>document.fonts.ready);expect(await a.locator('body').evaluate(el=>getComputedStyle(el).fontFamily)).toContain('Quicksand');await a.screenshot({path:'test-results/welcome.png'});await a.locator('#create-tab').click();await a.locator('#name').fill('Gesture assistant');await a.locator('#create-prompt-limit').fill('2');await a.locator('#enter').click();
   const bar=owner.application.windows().find(p=>p.url().endsWith('/toolbar.html'));const code=await bar.locator('#copy').innerText();
   await s.locator('#name').fill('Gesture student');await s.locator('#code').fill(code);await s.locator('#enter').click();
   target=await fixture('Gesture assistant',fixturePath,'canvas');copy=await fixture('Gesture student',fixturePath,'canvas');
@@ -137,22 +150,53 @@ test('portable session, local management, shortcuts and native drag/scroll guida
   drive('drag',target.handle,'practiceCanvas');await expect.poll(()=>bar.evaluate(()=>window.lighthouse.state().then(s=>s.lastEvent))).toBe('dragDrop');
   drive('scroll',target.handle,'practiceCanvas');await expect.poll(()=>bar.evaluate(()=>window.lighthouse.state().then(s=>s.lastEvent))).toBe('scroll');
   await bar.locator('#stop').click();await expect(bar.locator('#record')).toBeVisible();
-  const archive=(await bar.evaluate(()=>window.lighthouse.state())).lastExport;const file=JSON.parse(readFileSync(archive,'utf8'));expect(file.format).toBe('lighthouse-recording');expect(file.steps.map(s=>s.event)).toEqual(['dragDrop','scroll']);expect(file.steps[0].motion.points.length).toBeGreaterThan(2);expect(file.steps[0].motion.start[0]).toBeCloseTo(.25,1);
+  const archive=(await bar.evaluate(()=>window.lighthouse.state())).lastExport;
+  const profileCrypto=localCrypto(owner.profile,path.resolve('native/bin/LighthouseBridge.exe'));
+  const encrypted=readFileSync(archive);
+  expect(encrypted.subarray(0,3).toString()).toBe('LH2');
+  const file=JSON.parse(profileCrypto.decrypt(encrypted));expect(file.format).toBe('lighthouse-recording');expect(file.steps.map(s=>s.event)).toEqual(['dragDrop','scroll']);expect(file.steps[0].motion.points.length).toBeGreaterThan(2);expect(file.steps[0].motion.start[0]).toBeCloseTo(.25,1);
   drive('focus',copy.handle);drive('hotkey','0');const c=student.application.windows().find(p=>p.url().endsWith('/chat.html'));await expect(c.locator('#question')).toBeFocused();
   await c.locator('#question').fill('Practice canvas');await c.locator('#question').press('Enter');await expect(c.locator('.target-found')).toContainText('drag');
   drive('click',copy.handle,'saveButton');expect(await s.evaluate(()=>window.lighthouse.state().then(s=>s.guidePoint))).not.toBeNull();
-  drive('drag',copy.handle,'practiceCanvas');await expect(c.locator('.target-found')).toHaveText('Gesture observed');
-  await c.evaluate(()=>window.lighthouse.guide({next:true}));await expect.poll(()=>s.evaluate(()=>window.lighthouse.state().then(s=>s.guidePoint))).not.toBeNull();
+  drive('drag',copy.handle,'practiceCanvas');await expect(c.locator('.target-found').first()).toHaveText('Gesture observed');
+  await expect(c.locator('.target-found').last()).toContainText('Scroll');
+  await expect.poll(()=>s.evaluate(()=>window.lighthouse.state().then(s=>s.guidePoint))).not.toBeNull();
   drive('scroll',copy.handle,'practiceCanvas');await expect.poll(()=>s.evaluate(()=>window.lighthouse.state().then(s=>s.guidePoint))).toBeNull();
-  await a.evaluate(()=>window.lighthouse.showPanel());await a.locator('#manage-nav').click();await expect(a.locator('#management')).toBeVisible();await a.locator('#refresh-management').click();await expect(a.locator('#management-members')).toContainText('Gesture student');await a.locator('.member-row').filter({hasText:'Gesture student'}).click();await expect(a.locator('#management-questions')).toContainText('Practice canvas');await a.screenshot({path:'test-results/management.png'});
+  await a.evaluate(()=>window.lighthouse.showPanel());await a.locator('#manage-nav').click();await expect(a.locator('#management')).toBeVisible();await a.locator('#refresh-management').click();
+  await expect(a.locator('#group-prompt-limit')).toHaveValue('2');
+  await expect(a.locator('#management-members')).toContainText('Gesture student');
+  await expect(a.locator('#management-members')).toContainText('1 of 2 prompts used');
+  await expect(a.locator('#management-members')).toContainText('Step 2');
+  await a.locator('#group-prompt-limit').fill('3');
+  await a.locator('#class-prompt-form button').click();
+  await expect(a.locator('#management-members')).toContainText('1 of 3 prompts used');
+  await a.locator('.member-row').filter({hasText:'Gesture student'}).click();
+  await expect(a.locator('#management-questions')).toContainText('Practice canvas');
+  await a.locator('#student-limit').fill('5');
+  await a.locator('#student-limit-form button').click();
+  await expect(a.locator('#detail-limit-usage')).toHaveText('1 of 5 prompts used');
+  await a.screenshot({path:'test-results/management.png'});
   await a.locator('#shortcuts-nav').click();await expect(a.locator('#shortcut-list')).toContainText('Alt + Shift + R');await a.screenshot({path:'test-results/shortcuts.png'});await a.locator('#shortcuts-back').click();
   await owner.application.evaluate(({dialog},file)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]});},archive);
-  await a.evaluate(()=>window.lighthouse.chooseImport());await expect(a.locator('#import-page')).toBeVisible();await expect(a.locator('#import-name')).not.toBeEmpty();await a.locator('#confirm-import').click();await expect(a.locator('#management')).toBeVisible();expect((await bar.evaluate(()=>window.lighthouse.state())).uploaded).toBe(2);
+  await a.evaluate(()=>window.lighthouse.chooseImport());await expect(a.locator('#import-page')).toBeVisible();await expect(a.locator('#import-name')).not.toBeEmpty();
+  const sharedArchive=path.join(owner.profile,'shared.lighthouse');
+  await owner.application.evaluate(({dialog},file)=>{dialog.showSaveDialog=async()=>({canceled:false,filePath:file});},sharedArchive);
+  await a.locator('#archive-passphrase').fill('test passphrase for sharing');
+  await a.locator('#share-recording').click();
+  await expect(a.locator('#archive-password-note')).toHaveText('Encrypted copy saved.');
+  expect(readFileSync(sharedArchive).subarray(0,4).toString()).toBe('LHS1');
+  await a.locator('#confirm-import').click();await expect(a.locator('#management')).toBeVisible();expect((await bar.evaluate(()=>window.lighthouse.state())).uploaded).toBe(2);
   await student.application.evaluate(()=>{const original=globalThis.fetch;globalThis.fetch=async(url,options)=>{const response=await original(url,options);if(String(url).endsWith('/v1/guide'))await new Promise(resolve=>{globalThis.releaseGuide=resolve;});return response;};});
   await c.evaluate(()=>{window.cancelResult='pending';void window.lighthouse.guide({question:'Practice canvas'}).then(()=>window.cancelResult='unexpected').catch(e=>window.cancelResult=e.message);});
   await expect.poll(()=>student.application.evaluate(()=>typeof globalThis.releaseGuide)).toBe('function');await c.evaluate(()=>window.lighthouse.hideChat());await student.application.evaluate(()=>globalThis.releaseGuide());await expect.poll(()=>c.evaluate(()=>window.cancelResult)).toContain('cancelled');expect(await s.evaluate(()=>window.lighthouse.state().then(s=>s.guidePoint))).toBeNull();
-  await a.evaluate(()=>window.lighthouse.hidePanel());await bar.locator('#record').click();await expect(bar.locator('#record-label')).toHaveText('Recording');drive('stroke',target.handle,'practiceCanvas');await expect.poll(()=>bar.evaluate(()=>window.lighthouse.state().then(s=>s.lastEvent))).toBe('dragDrop');await bar.locator('#stop').click();await expect(bar.locator('#record')).toBeVisible();const closed=JSON.parse(readFileSync((await bar.evaluate(()=>window.lighthouse.state())).lastExport,'utf8')).steps[0];expect(closed.event).toBe('dragDrop');expect(closed.motion.points.length).toBeGreaterThan(5);expect(closed.motion.start[0]).toBeCloseTo(closed.motion.end[0],1);
-  previewClient=await launch(undefined,archive);await expect(previewClient.panel.locator('#import-page')).toBeVisible();await expect(previewClient.panel.locator('#confirm-import')).toBeDisabled();
+  await a.evaluate(()=>window.lighthouse.hidePanel());await bar.locator('#record').click();await expect(bar.locator('#record-label')).toHaveText('Recording');drive('stroke',target.handle,'practiceCanvas');await expect.poll(()=>bar.evaluate(()=>window.lighthouse.state().then(s=>s.lastEvent))).toBe('dragDrop');await bar.locator('#stop').click();await expect(bar.locator('#record')).toBeVisible();const closed=JSON.parse(profileCrypto.decrypt(readFileSync((await bar.evaluate(()=>window.lighthouse.state())).lastExport))).steps[0];expect(closed.event).toBe('dragDrop');expect(closed.motion.points.length).toBeGreaterThan(5);expect(closed.motion.start[0]).toBeCloseTo(closed.motion.end[0],1);
+  previewClient=await launch(undefined,sharedArchive);
+  await expect(previewClient.panel.locator('#import-page')).toBeVisible();
+  await expect(previewClient.panel.locator('#unlock-recording')).toBeVisible();
+  await previewClient.panel.locator('#archive-passphrase').fill('test passphrase for sharing');
+  await previewClient.panel.locator('#unlock-recording').click();
+  await expect(previewClient.panel.locator('#import-facts')).toContainText('2 actions');
+  await expect(previewClient.panel.locator('#confirm-import')).toBeDisabled();
   await owner.application.evaluate(()=>{globalThis.fetch=()=>Promise.reject(new Error('Offline'));});const cache=await a.evaluate(()=>window.lighthouse.management());expect(cache.offline).toBe(true);expect(cache.questions.some(q=>q.question==='Practice canvas')).toBe(true);
  }finally{for(const client of [owner,student,...(typeof previewClient!=='undefined'&&previewClient?[previewClient]:[])]){const p=client.application.process();if(p.exitCode===null)try{execFileSync('taskkill',['/pid',String(p.pid),'/t','/f'],{stdio:'ignore'});}catch{}}target?.child.kill();copy?.child.kill();}
 });

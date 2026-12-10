@@ -12,7 +12,15 @@ function scrollBottom() {
 function setGuiding(active) {
   document.body.classList.toggle('guiding', Boolean(active));
 }
-function fit() {
+let queuedFit;
+function fit(){
+  if(!queuedFit)queuedFit=new Promise((resolve,reject)=>requestAnimationFrame(()=>{
+    queuedFit=undefined;
+    fitToContent().then(resolve,reject);
+  }));
+  return queuedFit;
+}
+function fitToContent() {
   measure.font = getComputedStyle($('question')).font;
   const width = Math.ceil(Math.min(260, Math.max(36, measure.measureText($('question').value || $('question').placeholder).width + 22)));
   document.documentElement.style.setProperty('--pill-width', width + 'px');
@@ -31,12 +39,22 @@ function message(text, kind) {
 function targetHint(result) {
   return result.event === 'dragDrop' ? 'Press, hold, and drag along the blue cursor' : result.event === 'keypress' ? 'Press ' + result.shortcut : result.event === 'scroll' ? (result.shortcut ? result.shortcut + ' + scroll along the blue cursor' : 'Scroll in the direction of the blue cursor') : 'Click the target pointed to by the blue cursor';
 }
-async function advanceStep(resume = false) {
+function addContinue(row,result){
+ if(!result.canContinue)return;
+ const button=document.createElement('button');
+ button.type='button';
+ button.className='continue-step';
+ button.textContent='Continue step';
+ button.onclick=()=>void advanceStep(true);
+ row.append(button);
+}
+async function advanceStep(continueGuide=false) {
   clearAutoNext();
   if (busy) return;
+  $('messages').querySelectorAll('.continue-step').forEach(button=>button.remove());
   busy = true; $('send').disabled = true;
   try {
-    const guided = await api.guide(resume ? {resume: true} : {next: true});
+    const guided = await api.guide(continueGuide?{continueGuide:true}:{next:true});
     if (guided && guided.done) {
       setGuiding(false);
       message('Done! You have completed all steps from the assistant.', 'assistant');
@@ -44,14 +62,15 @@ async function advanceStep(resume = false) {
       setGuiding(true);
       const row = message(guided.instruction || guided.message || 'Follow the blue cursor for the next step.', 'assistant');
       const label = document.createElement('span'); label.className = 'target-found'; label.textContent = targetHint(guided); row.append(label);
-    } else if (guided && guided.reason) {
+    } else if (guided && (guided.reason||guided.answerMode==='clarify')) {
       setGuiding(false);
       const row = message(guided.instruction || guided.message || 'Continue to the next step.', 'assistant');
-      const note = document.createElement('div'); note.className = 'response-note'; note.textContent = guided.reason; row.append(note);
+      if(guided.reason){const note=document.createElement('div');note.className='response-note';note.textContent=guided.reason;row.append(note);}
+      addContinue(row,guided);
     } else {
       setGuiding(false);
     }
-  } catch { setGuiding(false); }
+  } catch(error) { setGuiding(false);message(error.message.replace(/^Error invoking remote method '[^']+': Error: /,''),'assistant failed'); }
   finally {
     busy = false; $('send').disabled = false;
     await fit();
@@ -61,6 +80,7 @@ async function advanceStep(resume = false) {
 async function ask() {
   clearAutoNext();
   const question = $('question').value.trim(); if (busy || !question) return;
+  $('messages').querySelectorAll('.continue-step').forEach(button=>button.remove());
   busy = true; $('send').disabled = true; document.body.classList.remove('compact');
   message(question, 'user'); $('question').value = '';
   const pending = message('', 'assistant pending');pending.setAttribute('aria-label','Lighthouse is thinking');const dots=document.createElement('span');dots.className='thinking-dots';dots.setAttribute('aria-hidden','true');for(let i=0;i<3;i++)dots.append(document.createElement('i'));pending.append(dots);
@@ -70,13 +90,18 @@ async function ask() {
     const result = await api.guide({question, requestId});
     pending.removeAttribute('aria-label');pending.classList.remove('pending'); pending.textContent = plain(result.message || result.instruction);
     if (result.reason) { const note=document.createElement('div'); note.className='response-note'; note.textContent=result.reason; pending.append(note); }
+    addContinue(pending,result);
     let resolved = !!result.resolved;
     if (resolved) { const label=document.createElement('span'); label.className='target-found'; label.textContent=targetHint(result); pending.append(label); }
     else if (result.answerMode === 'explain') {
       try {
         const guided = await api.guide({next: true});
         if (guided && guided.resolved) { resolved = true; const label=document.createElement('span'); label.className='target-found'; label.textContent=targetHint(guided); pending.append(label); }
-        else if (guided && guided.reason) { const note=document.createElement('div'); note.className='response-note'; note.textContent=guided.reason; pending.append(note); }
+        else if (guided) {
+          const hint=guided.reason||(guided.canContinue?guided.message:'');
+          if(hint){const note=document.createElement('div'); note.className='response-note'; note.textContent=hint; pending.append(note);}
+          addContinue(pending,guided);
+        }
       } catch {}
     }
     pending.dataset.source = result.source || ''; pending.dataset.resolved = String(resolved);
@@ -95,7 +120,7 @@ api.onDelta(event => {
   const current=activeRequest; current.text+=event.text; current.pending.textContent=plain(current.text);
   current.pending.removeAttribute('aria-label');current.pending.classList.remove('pending'); current.pending.dataset.streaming='true';
   current.pending.dataset.deltas=String(Number(current.pending.dataset.deltas || 0)+1);
-  void fit(); current.pending.scrollIntoView({block:'end'});
+  void fit();
 });
 $('question').addEventListener('input',()=>{void fit();});
 $('ask-form').onsubmit=event=>{event.preventDefault();void ask();};
@@ -124,6 +149,6 @@ api.onChatOpen(state=>{setGuiding(false);document.body.classList.toggle('compact
 window.addEventListener('focus',()=>{if(!document.body.classList.contains('guiding'))$('question').focus();});
 document.fonts.ready.then(fit);
 
-api.onTarget(event=>{const label=[...document.querySelectorAll('.target-found')].at(-1);if(event.status==='app-ready'){if(label)label.textContent='App / page is open, continuing...';scrollBottom();clearAutoNext();autoNextTimer=setTimeout(()=>{void advanceStep(true);},250);return;}if(label)label.textContent=event.status==='clicked'?'Target clicked':event.status==='gesture'?'Gesture observed':'Target changed. Ask again to re-locate.';scrollBottom();if(event.status==='clicked'||event.status==='gesture'){clearAutoNext();autoNextTimer=setTimeout(()=>{void advanceStep(false);},180);}else{setGuiding(false);void fit();}});
+api.onTarget(event=>{const label=[...document.querySelectorAll('.target-found')].at(-1);if(label)label.textContent=event.status==='clicked'?'Target clicked':event.status==='gesture'?'Gesture observed':'Target changed.';scrollBottom();if(event.status==='clicked'||event.status==='gesture'){clearAutoNext();autoNextTimer=setTimeout(()=>{void advanceStep();},180);}else{setGuiding(false);if(event.canContinue&&label)addContinue(label.parentElement,event);void fit();}});
 
 api.onPlacement(position=>{document.body.classList.toggle('above',position.above);document.body.classList.toggle('left',position.left);});
