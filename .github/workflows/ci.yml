@@ -22,7 +22,7 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm run build
-      - run: node --test chat-placement.test.mjs recovery.test.mjs target-match.test.mjs
+      - run: node --test chat-placement.test.mjs guide-geometry.test.mjs recovery.test.mjs target-match.test.mjs
 
   package:
     needs: verify

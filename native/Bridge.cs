@@ -46,6 +46,8 @@ class Bridge {
   [DllImport("kernel32.dll")] static extern IntPtr GetModuleHandle(string name);
   [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr context);
+  [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern int GetSystemMetricsForDpi(int index,uint dpi);
   static IntPtr Window,Hook,KeyboardHook;
   static HookProc RecordKeyCallback=OnRecordKey;
   static InputQueue<IntPtr> TypedPending=new InputQueue<IntPtr>();
@@ -122,6 +124,8 @@ class Bridge {
   static IntPtr PendingClickWindow;
   static string PendingClickTarget;
   static long PendingClickAt;
+  static Point? PendingClickPosition;
+  static uint PendingClickTime;
   static IntPtr LastScrollWin=IntPtr.Zero;
   static string LastScrollDir="";
   static ConcurrentDictionary<uint,string> ProcCache=new ConcurrentDictionary<uint,string>();
@@ -231,7 +235,16 @@ class Bridge {
     var name=TargetLabel(c);
     return new Dictionary<string,object>{{"automationId",Clip(c.AutomationId,300)},{"name",(name??"").Substring(0,Math.Min(300,(name??"").Length))},{"controlType",c.ControlType.ProgrammaticName.Replace("ControlType.","")}};
   }
-  static void Emit(string kind,AutomationElement e,string direction,object motion=null,int scrollDelta=0,string key=null,string[] modifiers=null,string button="left",double[] pointNorm=null) {
+  static bool IsDoubleClick(Point first,uint firstTime,Point second,uint secondTime){
+    if(unchecked(secondTime-firstTime)>SystemInformation.DoubleClickTime)return false;
+    var size=SystemInformation.DoubleClickSize;
+    try{
+      uint dpi=GetDpiForWindow(Window);
+      if(dpi>0)size=new System.Drawing.Size(GetSystemMetricsForDpi(36,dpi),GetSystemMetricsForDpi(37,dpi));
+    }catch(EntryPointNotFoundException){}
+    return Math.Abs(second.x-first.x)*2<=size.Width&&Math.Abs(second.y-first.y)*2<=size.Height;
+  }
+  static void Emit(string kind,AutomationElement e,string direction,object motion=null,int scrollDelta=0,string key=null,string[] modifiers=null,string button="left",double[] pointNorm=null,Point? clickPosition=null,uint clickTime=0) {
     if(e==null||!Allowed(Window)||!InWindow(e))return;
     var t=Target(e);
     if((string)t["automationId"]=="" && (string)t["name"]=="" && (string)t["controlType"]=="Document"){t["automationId"]="__document__";t["name"]="Canvas";}
@@ -251,7 +264,7 @@ class Bridge {
     if(kind=="scroll")row["scrollDelta"]=new int[]{0,Math.Max(-12000,Math.Min(12000,scrollDelta))};
     if(kind=="click"){
       string signature=button+Json.Serialize(t);
-      if(PendingClick!=null&&PendingClickWindow==Window&&PendingClickTarget==signature&&now-PendingClickAt<=SystemInformation.DoubleClickTime){
+      if(PendingClick!=null&&PendingClickWindow==Window&&PendingClickTarget==signature&&PendingClickPosition.HasValue&&clickPosition.HasValue&&IsDoubleClick(PendingClickPosition.Value,PendingClickTime,clickPosition.Value,clickTime)){
         row["event"]="doubleClick";
         row["eventId"]=PendingClick["eventId"];
         ((Dictionary<string,object>)row["capture"])["preState"]=((Dictionary<string,object>)PendingClick["capture"])["preState"];
@@ -263,6 +276,8 @@ class Bridge {
         PendingClickWindow=Window;
         PendingClickAt=now;
         PendingClickTarget=signature;
+        PendingClickPosition=clickPosition;
+        PendingClickTime=clickTime;
       }
       return;
     }
@@ -449,7 +464,7 @@ class Bridge {
               if(element==null||!InWindow(element))element=AutomationElement.FromHandle(Window);
             }
           }
-          Emit(drag?"dragDrop":item.Item1==0x20A?"scroll":item.Item1==0x204?"rightClick":"click",element,item.Item1==0x20A?((short)(item.Item2.mouseData>>16)>0?"up":"down"):null,motion,item.Item1==0x20A?(short)(item.Item2.mouseData>>16):0,null,item.Item4,item.Item1==0x207?"middle":item.Item1==0x204?"right":"left",pointNorm);
+          Emit(drag?"dragDrop":item.Item1==0x20A?"scroll":item.Item1==0x204?"rightClick":"click",element,item.Item1==0x20A?((short)(item.Item2.mouseData>>16)>0?"up":"down"):null,motion,item.Item1==0x20A?(short)(item.Item2.mouseData>>16):0,null,item.Item4,item.Item1==0x207?"middle":item.Item1==0x204?"right":"left",pointNorm,p,item.Item2.time);
         }
         while(Shortcuts.Count>0){var command=Shortcuts.Dequeue();if(RecordAll)Window=command.Item1;var focused=AutomationElement.FocusedElement;if(focused!=null&&InWindow(focused))Emit("keypress",focused,null,null,0,command.Item2,command.Item3);}
         while(TypedPending.Count>0){
@@ -637,10 +652,12 @@ class Bridge {
      Point? dragStart=null;
     bool dragMoved=false,waypointReached=false;
     System.Windows.Point? waypoint=null;
-    uint? firstClickAt=null;
+    Point? firstClickPosition=null;
+    uint firstClickTime=0;
     var target=DecodeTarget(data);string strategy;var element=Locate(target,out strategy);
     var bboxNorm=gesture!=null&&gesture.ContainsKey("bboxNorm")?gesture["bboxNorm"] as System.Collections.ArrayList:null;
-    bool useBbox=element==null||(strategy=="document-viewport"&&action!="dragDrop"&&action!="scroll"&&bboxNorm!=null&&bboxNorm.Count==4);
+    bool forceWindowBounds=gesture!=null&&gesture.ContainsKey("forceWindowBounds")&&Object.Equals(gesture["forceWindowBounds"],true);
+    bool useBbox=forceWindowBounds||element==null||(strategy=="document-viewport"&&action!="dragDrop"&&action!="scroll"&&bboxNorm!=null&&bboxNorm.Count==4);
     System.Windows.Rect bounds;
     if(!useBbox){bounds=element.Current.BoundingRectangle;}
     else if(bboxNorm!=null&&bboxNorm.Count==4){
@@ -716,8 +733,9 @@ class Bridge {
             }
           }
           if(completed&&action=="doubleClick"){
-            bool second=firstClickAt.HasValue&&unchecked(item.Item2.time-firstClickAt.Value)<=SystemInformation.DoubleClickTime;
-            firstClickAt=item.Item2.time;
+            bool second=firstClickPosition.HasValue&&IsDoubleClick(firstClickPosition.Value,firstClickTime,p,item.Item2.time);
+            firstClickPosition=p;
+            firstClickTime=item.Item2.time;
             if(!second)continue;
           }
           if(completed){Write(new {kind=action=="scroll"||action=="dragDrop"||action=="keypress"?"gesture-completed":"target-clicked"});Application.ExitThread();return;}

@@ -8,21 +8,26 @@ function el(tag, attrs, text) {
 }
 function addBadge(x, y, label) {
   const w = Math.max(40, label.length * 7 + 14);
+  x = Math.max(w / 2, Math.min(x, window.innerWidth - w / 2));
+  y = Math.max(10, Math.min(y, window.innerHeight - 10));
   svg.append(
     el('rect', { class: 'tag-bg', x: x - w / 2, y: y - 10, width: w, height: 20, rx: 6, ry: 6 }),
     el('text', { class: 'tag-text', x, y }, label),
   );
 }
-window.lighthouse?.onMarker?.((data) => {
+let markers;
+function renderMarkers() {
   svg.replaceChildren();
-  if (!data || ![data.sx, data.sy, data.ex, data.ey].every(Number.isFinite)) return;
-  const { sx, sy, ex, ey } = data;
-  svg.append(
-    el('line', { class: 'guide-line', x1: sx, y1: sy, x2: ex, y2: ey }),
-    el('circle', { class: 'pt-start', cx: sx, cy: sy, r: 7 }),
-    el('circle', { class: 'pt-end-ring', cx: ex, cy: ey, r: 10 }),
-    el('circle', { class: 'pt-end-core', cx: ex, cy: ey, r: 3.5 }),
-  );
-  addBadge(sx, sy - 20, 'Start');
-  addBadge(ex, ey + 22, 'End');
-});
+  const {start,end}=markers??{};
+  if(start&&end)svg.append(el('line',{class:'guide-line',x1:start.x,y1:start.y,x2:end.x,y2:end.y}));
+  if(start){
+    svg.append(el('circle',{class:'pt-start',cx:start.x,cy:start.y,r:7}));
+    addBadge(start.x,start.y-20,'Start');
+  }
+  if(end){
+    svg.append(el('circle',{class:'pt-end-ring',cx:end.x,cy:end.y,r:10}),el('circle',{class:'pt-end-core',cx:end.x,cy:end.y,r:3.5}));
+    addBadge(end.x,end.y+22,'End');
+  }
+}
+window.addEventListener('resize',renderMarkers);
+window.lighthouse?.onMarker?.(data=>{markers=data;renderMarkers();});

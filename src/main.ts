@@ -12,6 +12,7 @@ import {verifyOutcome} from './outcome.js';
 import {inferActivatedTarget,matchStudentElement,buildStepInstruction,isMeaninglessCoarseClick,normalizeStepFlow,buildLaunchGuidance,browserPageMismatch,friendlyAppName} from './target-match.js';
 import {RecorderStore} from './recorder-store.js';
 import {placeChat,dockChatAway} from './chat-placement.js';
+import {cursorTip,fitAround,placeGuideBuddy,pointAlongPath,pointInRect,toDip,type Point,type Rect} from './guide-geometry.js';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 import {spawn,execFile,type ChildProcess} from 'node:child_process';
@@ -31,9 +32,9 @@ const classroomSettingsSchema=z.object({askEnabled:z.boolean().optional(),prompt
 const overrideLimitSchema=z.object({memberId:z.string().uuid(),promptLimit:limitSchema}).strict();
 type Session={token:string;role:string;group:{groupId:string;name:string;code:string}};
 type WindowInfo={handle:string;title:string;process:string};
-let session:Session|undefined,panel:BrowserWindow,toolbar:BrowserWindow,chat:BrowserWindow,marker:BrowserWindow,buddy:BrowserWindow,tray:Tray;
+let session:Session|undefined,panel:BrowserWindow,toolbar:BrowserWindow,chat:BrowserWindow,marker:BrowserWindow,endMarker:BrowserWindow,buddy:BrowserWindow,tray:Tray;
 let recorder:ChildProcess|undefined,recordingId='',recording=false,queue:unknown[]=[],upload:Promise<void>|undefined,captured=0,uploaded=0,recordError='',recordElapsedMs=0,recordActiveSince=0;
-let quitting=false,hotkey=false,studentContext:WindowInfo|undefined,lastSeq=0,lastRecording='',markerTimer:ReturnType<typeof setTimeout>|undefined;
+let quitting=false,hotkey=false,studentContext:WindowInfo|undefined,lastSeq=0,lastRecording='';
 let lastEvent='',guideStatus='idle',stopRequested=false,recordingScope='';
 let journal:RecorderStore;
 let storage:ReturnType<typeof localCrypto>,deviceId='';
@@ -82,9 +83,9 @@ let shortcutHelper:ChildProcess|undefined;
 let chatAnchor={x:0,y:0};
 let guidePoint:{x:number;y:number}|undefined,guideAvoidRect:{x:number;y:number;width:number;height:number}|undefined,inGuideSession=false,guideWatcher:ChildProcess|undefined,buddyPosition:{x:number;y:number}|undefined;
 let buddyBubble:{text:string;step:number;total:number}|undefined,buddyFlip='';
-function sendBuddyBubble(flipLeft=false,flipUp=false){
+function sendBuddyBubble(flipLeft=false,flipUp=false,cursorX?:number,cursorY?:number){
  if(!buddy||buddy.isDestroyed())return;
- buddy.webContents.send('buddy:bubble',buddyBubble?{...buddyBubble,flipLeft,flipUp}:null);
+ buddy.webContents.send('buddy:bubble',buddyBubble?{...buddyBubble,flipLeft,flipUp,cursorX,cursorY}:null);
 }
 let chatSize={expanded:false,width:116,height:180};
 let chatPlacement='',guideVersion=0,lastStepId='',guideAbort:AbortController|undefined;
@@ -102,7 +103,8 @@ const primaryInstance=app.requestSingleInstanceLock();
 if(!primaryInstance)app.exit(0);
 app.on('second-instance',(_event,args)=>{const file=fileArgument(args);if(file&&panel)void previewRecording(file).catch(e=>dialog.showErrorBox('Unable to open recording',e.message));else if(panel)showPanel();});
 app.setAppUserModelId('com.lighthouse.labassistant');
-let gesturePath:{start:{x:number;y:number};end:{x:number;y:number};points?:{x:number;y:number}[];started:number}|undefined;
+let gesturePath:{points:Point[];started:number}|undefined;
+let activeGuideGeometry:{bounds:Rect;step:any;normalized?:number[]|null}|undefined;
 let lastBuddyBounds='',lastChatBounds='';
 function setBuddyBoundsIfChanged(x:number,y:number,width:number,height:number){
  const key=`${x},${y},${width},${height}`;
@@ -151,7 +153,7 @@ async function openOfficialUpdate(){
 }
 function update(){for(const w of [panel,toolbar,chat])if(w&&!w.isDestroyed())w.webContents.send('lab:state',state());}
 function setChatPassThrough(pass:boolean){if(!chat||chat.isDestroyed())return;try{chat.setIgnoreMouseEvents(pass,{forward:true});}catch{chat.setIgnoreMouseEvents(pass);}}
-function hideGuide(keepSession=false){gesturePath=undefined;guideStatus='dismissed';guidePoint=undefined;buddyBubble=undefined;buddyFlip='';sendBuddyBubble();if(!keepSession){inGuideSession=false;guideAvoidRect=undefined;setChatPassThrough(false);}const observer=guideWatcher;guideWatcher=undefined;observer?.kill();if(marker&&!marker.isDestroyed())marker.hide();if(markerTimer)clearTimeout(markerTimer);}
+function hideGuide(keepSession=false){gesturePath=undefined;activeGuideGeometry=undefined;guideStatus='dismissed';guidePoint=undefined;buddyBubble=undefined;buddyFlip='';sendBuddyBubble();if(!keepSession){inGuideSession=false;guideAvoidRect=undefined;setChatPassThrough(false);}const observer=guideWatcher;guideWatcher=undefined;observer?.kill();hideDragMarkers();}
 function hideChat(){guideVersion++;guideAbort?.abort();if(chat&&!chat.isDestroyed())chat.hide();hideGuide();if(!quitting&&session?.role==='student'&&panel&&!panel.isDestroyed()&&!panel.isVisible()&&buddy&&!buddy.isDestroyed())buddy.showInactive();}
 function showManagement(){showPanel();panel.webContents.send('lab:management-open');}
 function showPanel(){panel.show();panel.focus();panel.webContents.send('lab:panel-open');update();}
@@ -404,36 +406,62 @@ async function guideStream(body:unknown,requestId:string,requestSignal?:AbortSig
  for await(const chunk of response.body as any){buffer+=decoder.decode(chunk,{stream:true});if(buffer.length>65536)throw new Error('Response too large.');let end;while((end=buffer.indexOf('\n'))>=0){consume(buffer.slice(0,end));buffer=buffer.slice(end+1);}}
  buffer+=decoder.decode();consume(buffer);if(!result)throw new Error('Response interrupted. Please try again.');return result;
 }
-function showDragMarker(start:{x:number;y:number},end:{x:number;y:number}){
- if(!marker||marker.isDestroyed())return;
- const sx=start.x+11,sy=start.y+7,ex=end.x+11,ey=end.y+7;
- const area=screen.getDisplayNearestPoint({x:Math.round((sx+ex)/2),y:Math.round((sy+ey)/2)}).workArea;
- const padX=60,padY=42;
- const left=Math.max(area.x,Math.round(Math.min(sx,ex)-padX));
- const top=Math.max(area.y,Math.round(Math.min(sy,ey)-padY));
- const right=Math.min(area.x+area.width,Math.round(Math.max(sx,ex)+padX));
- const bottom=Math.min(area.y+area.height,Math.round(Math.max(sy,ey)+padY));
- const width=Math.max(120,right-left),height=Math.max(90,bottom-top);
- marker.setBounds({x:left,y:top,width,height});
- marker.setAlwaysOnTop(true,'screen-saver');
- marker.webContents.send('marker:drag',{sx:sx-left,sy:sy-top,ex:ex-left,ey:ey-top});
- if(!marker.isVisible())marker.showInactive();
+function projectGuidePoint(point:Point){
+ return toDip(point,physical=>screen.screenToDipPoint(physical));
 }
-function setGesture(r:{x:number;y:number;width:number;height:number},step:any){
- const point=(v:number[])=>({x:r.x+r.width*v[0]-11,y:r.y+r.height*v[1]-7});
- if(step.event==='dragDrop'&&step.motion){
+function hideDragMarkers(){
+ for(const overlay of [marker,endMarker])if(overlay&&!overlay.isDestroyed())overlay.hide();
+}
+function showDragMarkers(start:Point,end:Point){
+ const startDisplay=screen.getDisplayNearestPoint(start),endDisplay=screen.getDisplayNearestPoint(end);
+ const separate=startDisplay.id!==endDisplay.id;
+ function show(overlay:BrowserWindow,display:Electron.Display,startPoint:Point|null,endPoint:Point|null){
+  if(!overlay||overlay.isDestroyed())return;
+  const points=[startPoint,endPoint].filter((p):p is Point=>p!==null);
+  const bounds=fitAround(points,display.bounds,60,42);
+  const relative=(point:Point|null)=>point?{x:point.x-bounds.x,y:point.y-bounds.y}:null;
+  overlay.setBounds(bounds);
+  overlay.setAlwaysOnTop(true,'screen-saver');
+  overlay.webContents.send('marker:drag',{start:relative(startPoint),end:relative(endPoint)});
+  if(!overlay.isVisible())overlay.showInactive();
+ }
+ show(marker,startDisplay,start,separate?null:end);
+ if(separate)show(endMarker,endDisplay,null,end);
+ else if(endMarker&&!endMarker.isDestroyed())endMarker.hide();
+}
+function updateGuideGeometry(bounds:Rect,step:any,normalized?:number[]|null){
+ if(![bounds.x,bounds.y,bounds.width,bounds.height].every(Number.isFinite)||bounds.width<=0||bounds.height<=0){
+  throw new Error('Unable to point at the element yet.');
+ }
+ activeGuideGeometry={bounds,step,normalized};
+ const point=(v:readonly number[])=>pointInRect(bounds,v);
+ const tip=projectGuidePoint(pointInRect(bounds,normalized?.length===2?normalized:undefined));
+ guidePoint={x:tip.x-cursorTip.x,y:tip.y-cursorTip.y};
+ let points:Point[]|undefined;
+ const drag=step.event==='dragDrop'&&step.motion;
+ if(drag){
   const start=point(step.motion.start),end=point(step.motion.end);
-  const points:{x:number;y:number}[]|undefined=step.motion.points?.map(point);
+  const samples:Point[]|undefined=step.motion.points?.map(point);
   const dx=end.x-start.x,dy=end.y-start.y,lengthSquared=dx*dx+dy*dy;
-  const curved=points?.some(p=>{
+  const curved=samples?.some(p=>{
    const fraction=lengthSquared?Math.max(0,Math.min(1,((p.x-start.x)*dx+(p.y-start.y)*dy)/lengthSquared)):0;
    return Math.hypot(p.x-start.x-fraction*dx,p.y-start.y-fraction*dy)>20;
   });
-  gesturePath={start,end,points:curved?points:undefined,started:gesturePath?.started||performance.now()};
-  showDragMarker(start,end);
+  points=curved&&samples&&samples.length>2?[start,...samples.slice(1,-1),end]:[start,end];
+  showDragMarkers(projectGuidePoint(start),projectGuidePoint(end));
+ }else{
+  hideDragMarkers();
+  if(step.event==='scroll')points=[point([.5,.5]),point([.5,step.direction==='up'?.35:.65])];
  }
- else if(step.event==='scroll'){if(marker&&!marker.isDestroyed())marker.hide();gesturePath={start:point([.5,.5]),end:point([.5,step.direction==='up'?.35:.65]),started:gesturePath?.started||performance.now()};}
- else if(marker&&!marker.isDestroyed())marker.hide();
+ gesturePath=points?{points,started:gesturePath?.started??performance.now()}:undefined;
+ const anchors=points?.map(projectGuidePoint)??[tip];
+ const x=Math.min(...anchors.map(p=>p.x))-cursorTip.x,y=Math.min(...anchors.map(p=>p.y))-cursorTip.y;
+ guideAvoidRect={x,y,width:Math.max(...anchors.map(p=>p.x))-x+44,height:Math.max(...anchors.map(p=>p.y))-y+44};
+ if(chat&&!chat.isDestroyed()&&chat.isVisible())sizeChat(chatSize.expanded,chatSize.width,chatSize.height);
+}
+function refreshGuideDisplays(){
+ const geometry=activeGuideGeometry;
+ if(geometry)updateGuideGeometry(geometry.bounds,geometry.step,geometry.normalized);
 }
 function reportGuideProgress(command:any,sessionAtStart:Session|undefined,resolved:boolean,strategy:string|null,extra:Record<string,unknown>={}){
  const previous:Promise<unknown>=command.progressRequest??Promise.resolve();
@@ -462,14 +490,14 @@ function contextualLocator(target:object,step:any){
  return {...target,ancestors:JSON.stringify(details?.ancestors?.map((entry:{name:string})=>entry.name)??[]),
   bbox:JSON.stringify(details?.bboxNorm??[])};
 }
-function watchTarget(target:WindowInfo,locator:object,action:string,command:any,overrides?:{pointNorm?:number[]|null;bboxNorm?:number[]|null}):Promise<void>{
+function watchTarget(target:WindowInfo,locator:object,action:string,command:any,overrides?:{pointNorm?:number[]|null;bboxNorm?:number[]|null;forceWindowBounds?:boolean}):Promise<void>{
  const sessionAtStart=session;
  const effPointNorm=overrides&&'pointNorm' in overrides?overrides.pointNorm:(command.step.pointNorm||null);
  const effBboxNorm=overrides&&'bboxNorm' in overrides?overrides.bboxNorm:(command.step.capture?.details?.bboxNorm||null);
- const child=spawn(nativePath(),['watch',target.handle,Buffer.from(JSON.stringify(contextualLocator(locator,command.step))).toString('base64'),action,Buffer.from(JSON.stringify({...command.step.motion,pointNorm:effPointNorm,bboxNorm:effBboxNorm,direction:command.step.direction||'',button:command.step.button||'left',modifiers:command.step.modifiers||[],key:command.step.key||''})).toString('base64')],{windowsHide:true,stdio:['ignore','pipe','ignore']});guideWatcher=child;guideStatus='watching';
+ const child=spawn(nativePath(),['watch',target.handle,Buffer.from(JSON.stringify(contextualLocator(locator,command.step))).toString('base64'),action,Buffer.from(JSON.stringify({...command.step.motion,pointNorm:effPointNorm,bboxNorm:effBboxNorm,forceWindowBounds:overrides?.forceWindowBounds===true,direction:command.step.direction||'',button:command.step.button||'left',modifiers:command.step.modifiers||[],key:command.step.key||''})).toString('base64')],{windowsHide:true,stdio:['ignore','pipe','ignore']});guideWatcher=child;guideStatus='watching';
  return new Promise((resolve,reject)=>{
   let ready=false;const timer=setTimeout(()=>{if(!ready){child.kill();reject(new Error('Mouse helper is not ready yet. Please try again.'));}},5000);
-  createInterface({input:child.stdout!}).on('line',line=>{try{if(guideWatcher!==child)return;const event=JSON.parse(line.replace(/^\uFEFF/,''));if(event.kind==='ready'){ready=true;clearTimeout(timer);resolve();return;}if(event.kind==='target-position'){const b=event.bounds;if([b.x,b.y,b.width,b.height].every(Number.isFinite)&&b.width>0&&b.height>0){const r=screen.screenToDipRect(null,{x:Math.round(b.x),y:Math.round(b.y),width:Math.round(b.width),height:Math.round(b.height)});guidePoint=Array.isArray(effPointNorm)&&effPointNorm.length===2?{x:r.x+r.width*effPointNorm[0]-11,y:r.y+r.height*effPointNorm[1]-7}:{x:r.x+r.width/2-11,y:r.y+r.height/2-7};setGesture(r,command.step);}}else if(event.kind==='target-clicked'||event.kind==='gesture-completed'||event.kind==='target-lost'||event.kind==='error'){const ok=event.kind==='target-clicked'||event.kind==='gesture-completed';hideGuide(ok);guideStatus=event.kind;if(ok){reportGuideProgress(command,sessionAtStart,true,null,{interaction:event.kind});void observeOutcome(target,command,sessionAtStart,event.kind).catch(()=>{});}else{pendingGuideCommand=command;reportGuideProgress(command,sessionAtStart,false,null,{blockedBy:'lost'});}chat.webContents.send('chat:target',{status:event.kind==='target-clicked'?'clicked':event.kind==='gesture-completed'?'gesture':'lost',canContinue:!ok});}}catch{}});
+  createInterface({input:child.stdout!}).on('line',line=>{try{if(guideWatcher!==child)return;const event=JSON.parse(line.replace(/^\uFEFF/,''));if(event.kind==='ready'){ready=true;clearTimeout(timer);resolve();return;}if(event.kind==='target-position'){updateGuideGeometry(event.bounds,command.step,effPointNorm);}else if(event.kind==='target-clicked'||event.kind==='gesture-completed'||event.kind==='target-lost'||event.kind==='error'){const ok=event.kind==='target-clicked'||event.kind==='gesture-completed';hideGuide(ok);guideStatus=event.kind;if(ok){reportGuideProgress(command,sessionAtStart,true,null,{interaction:event.kind});void observeOutcome(target,command,sessionAtStart,event.kind).catch(()=>{});}else{pendingGuideCommand=command;reportGuideProgress(command,sessionAtStart,false,null,{blockedBy:'lost'});}chat.webContents.send('chat:target',{status:event.kind==='target-clicked'?'clicked':event.kind==='gesture-completed'?'gesture':'lost',canContinue:!ok});}}catch{}});
   child.on('error',()=>{clearTimeout(timer);if(!ready)reject(new Error('Mouse helper is unavailable.'));if(guideWatcher===child){hideGuide();guideStatus='watch-error';}});child.on('exit',(code)=>{clearTimeout(timer);if(!ready)reject(new Error('Mouse helper failed to start.'));if(guideWatcher===child){hideGuide();guideStatus='watch-exit-'+code;}});
  });
 }
@@ -486,7 +514,7 @@ function preloadRecordingPlan(recordingId:string,activeProcess:string,currentSte
    let idx=planned.findIndex(s=>s.stepId===currentStep?.stepId&&s.event===currentStep?.event);
    if(idx<0)idx=planned.findIndex(s=>s.seq>=Number(currentStep?.seq||0));
    cachedPlan={recordingId,steps:planned,index:idx>=0?idx:0};
-   if(buddyBubble){buddyBubble={...buddyBubble,step:cachedPlan.index+1,total:cachedPlan.steps.length};const [fl,fu]=buddyFlip.split(':');sendBuddyBubble(fl==='true',fu==='true');}
+   if(buddyBubble){buddyBubble={...buddyBubble,step:cachedPlan.index+1,total:cachedPlan.steps.length};const [fl,fu,x,y]=buddyFlip.split(':');sendBuddyBubble(fl==='true',fu==='true',x===undefined?undefined:Number(x),y===undefined?undefined:Number(y));}
   }catch{}finally{preloadPromise=undefined;}
  })();
 }
@@ -581,14 +609,20 @@ async function guide(input:any){
  const useBbox=allowBbox&&!pageCheck.mismatch&&Array.isArray(bbox)&&bbox.length===4&&bbox.every((v:unknown)=>typeof v==='number'&&Number.isFinite(v))&&resolution.windowBounds&&resolution.windowBounds.width>0&&resolution.windowBounds.height>0&&((!resolution.resolved)||(resolution.strategy==='document-viewport'&&command.step.event!=='dragDrop'&&command.step.event!=='scroll'&&(bbox[2]<0.85||bbox[3]<0.85)));
  if(useBbox){const wb=resolution.windowBounds;resolution={resolved:true,strategy:'window-bbox',bounds:{x:wb.x+bbox[0]*wb.width,y:wb.y+bbox[1]*wb.height,width:Math.max(24,bbox[2]*wb.width),height:Math.max(24,bbox[3]*wb.height)}};}
  const clearSay=buildStepInstruction(command.step,inferred,command.say);
- if(resolution.resolved){inGuideSession=true;const b=resolution.bounds;if(![b.x,b.y,b.width,b.height].every(Number.isFinite)||b.width<=0||b.height<=0)throw new Error('Unable to point at the element yet.');const r=screen.screenToDipRect(null,{x:Math.round(b.x),y:Math.round(b.y),width:Math.round(b.width),height:Math.round(b.height)});guidePoint=effectivePointNorm?{x:r.x+r.width*effectivePointNorm[0]-11,y:r.y+r.height*effectivePointNorm[1]-7}:{x:r.x+r.width/2-11,y:r.y+r.height/2-7};setGesture(r,command.step);const stepNum=cachedPlan&&cachedPlan.recordingId===command.step.recordingId?cachedPlan.index+1:Number(command.step?.seq||1);const totalSteps=cachedPlan&&cachedPlan.recordingId===command.step.recordingId?cachedPlan.steps.length:Number(command.total||0);buddyBubble={text:clearSay||command.explanation||'Follow the blue cursor.',step:stepNum,total:totalSteps};buddyFlip='';sendBuddyBubble(false,false);if(gesturePath){const x1=Math.min(gesturePath.start.x,gesturePath.end.x),y1=Math.min(gesturePath.start.y,gesturePath.end.y);guideAvoidRect={x:x1,y:y1,width:Math.max(44,Math.abs(gesturePath.end.x-gesturePath.start.x)+44),height:Math.max(44,Math.abs(gesturePath.end.y-gesturePath.start.y)+44)};}else{guideAvoidRect={x:guidePoint.x,y:guidePoint.y,width:44,height:44};}if(chat&&!chat.isDestroyed()&&chat.isVisible())sizeChat(chatSize.expanded,chatSize.width,chatSize.height);buddy.setAlwaysOnTop(true,'screen-saver');
+ if(resolution.resolved){
+   updateGuideGeometry(resolution.bounds,command.step,effectivePointNorm);
+   inGuideSession=true;
+   const plan=cachedPlan&&cachedPlan.recordingId===command.step.recordingId?cachedPlan:undefined;
+   buddyBubble={text:clearSay||command.explanation||'Follow the blue cursor.',step:plan?plan.index+1:Number(command.step.seq||1),total:plan?plan.steps.length:Number(command.total||0)};
+   buddyFlip='';sendBuddyBubble();
+   buddy.setAlwaysOnTop(true,'screen-saver');
    // Do not expose the guide until the native hook has installed its
    // low-level listener. The promise resolves on the native `ready` event,
    // while the child continues watching in the background until the gesture
    // completes or hideGuide() cancels it. This removes the race where a fast
    // wheel event arrived during the old 150 ms readiness window.
    reportGuideProgress(command,sessionAtStart,true,resolution.strategy||null);
-   const watcher=watchTarget(target!,effectiveTarget,command.step.event,command,{pointNorm:effectivePointNorm,bboxNorm:effectiveBboxNorm});
+   const watcher=watchTarget(target!,effectiveTarget,command.step.event,command,{pointNorm:effectivePointNorm,bboxNorm:effectiveBboxNorm,forceWindowBounds:resolution.strategy==='window-bbox'});
    try{await watcher;}catch(error){hideGuide();reportGuideProgress(command,sessionAtStart,false,null,{blockedBy:'lost'});throw error;}
    pendingGuideCommand=undefined;
    setChatPassThrough(true);
@@ -620,9 +654,11 @@ app.whenReady().then(async()=>{
  panel=new BrowserWindow({...shared,width:500,height:640,resizable:false,backgroundColor:'#f7f8fa'});
  toolbar=new BrowserWindow({...shared,width:400,height:76,resizable:false,transparent:true,alwaysOnTop:true,skipTaskbar:true});
  chat=new BrowserWindow({...shared,width:380,height:430,resizable:false,transparent:true,alwaysOnTop:true,skipTaskbar:true});chat.on('blur',()=>{if(chat&&!chat.isDestroyed()&&chat.isVisible()&&chatSize.expanded){chat.setAlwaysOnTop(true,'screen-saver');}});
- marker=new BrowserWindow({...shared,width:100,height:50,transparent:true,alwaysOnTop:true,focusable:false,skipTaskbar:true});marker.setIgnoreMouseEvents(true);
+ const markerOptions={...shared,width:100,height:50,transparent:true,alwaysOnTop:true,focusable:false,skipTaskbar:true};
+ marker=new BrowserWindow(markerOptions);marker.setIgnoreMouseEvents(true);
+ endMarker=new BrowserWindow(markerOptions);endMarker.setIgnoreMouseEvents(true);
  buddy=new BrowserWindow({...shared,width:44,height:44,transparent:true,alwaysOnTop:true,focusable:false,skipTaskbar:true});buddy.setIgnoreMouseEvents(true);buddy.setAlwaysOnTop(true,'screen-saver');
- [panel,toolbar,chat,marker,buddy].forEach(secure);
+ [panel,toolbar,chat,marker,endMarker,buddy].forEach(secure);
  for(const w of [panel,toolbar,chat])w.on('close',e=>{if(!quitting){e.preventDefault();w.hide();}});
  const handle=(name:string,allowed:()=>BrowserWindow[],fn:(input:any)=>unknown)=>ipcMain.handle(name,async(e,input)=>{if(!allowed().some(w=>w.webContents===e.sender)||e.senderFrame!==e.sender.mainFrame)throw new Error('Invalid sender');return fn(input);});
  const all=()=>[panel,toolbar,chat],manage=()=>[panel,toolbar];
@@ -652,9 +688,12 @@ app.whenReady().then(async()=>{
  handle('lab:chat-size',()=>[chat],input=>sizeChat(input?.expanded===true,Number.isFinite(input?.width)?input.width:116,Number.isFinite(input?.height)?input.height:180));
  handle('lab:guide',()=>[chat],guide);handle('lab:open-chat',()=>[panel],()=>openChat());handle('lab:hide-chat',()=>[chat],hideChat);
  handle('lab:show-panel',all,showPanel);handle('lab:hide-panel',()=>[panel],()=>panel.hide());handle('lab:quit',manage,quit);
- await Promise.all([panel.loadFile(path.join(dir,'ui/panel.html')),toolbar.loadFile(path.join(dir,'ui/toolbar.html')),chat.loadFile(path.join(dir,'ui/chat.html')),marker.loadFile(path.join(dir,'ui/marker.html')),buddy.loadFile(path.join(dir,'ui/buddy.html'))]);
+ await Promise.all([panel.loadFile(path.join(dir,'ui/panel.html')),toolbar.loadFile(path.join(dir,'ui/toolbar.html')),chat.loadFile(path.join(dir,'ui/chat.html')),marker.loadFile(path.join(dir,'ui/marker.html')),endMarker.loadFile(path.join(dir,'ui/marker.html')),buddy.loadFile(path.join(dir,'ui/buddy.html'))]);
  const work=screen.getPrimaryDisplay().workArea;toolbar.setPosition(Math.round(work.x+(work.width-400)/2),work.y+18);
  tray=new Tray(nativeImage.createFromPath(path.join(dir,'ui/tray.png')));tray.on('click',()=>{if(session?.role==='assistant')toolbar.show();else showPanel();});
+ screen.on('display-metrics-changed',refreshGuideDisplays);
+ screen.on('display-added',refreshGuideDisplays);
+ screen.on('display-removed',refreshGuideDisplays);
  syncRole();
  const openedFile=fileArgument(process.argv);if(openedFile)void previewRecording(openedFile).catch(e=>dialog.showErrorBox('Unable to open recording',e.message));
  setInterval(()=>{if(session?.role==='assistant')void management().catch(()=>{});},30000).unref();
@@ -675,27 +714,30 @@ function tickBuddy(){
    if(!guidePoint&&!inGuideSession&&(p.x!==chatAnchor.x||p.y!==chatAnchor.y)){chatAnchor=p;sizeChat(chatSize.expanded,chatSize.width,chatSize.height);}
    if(!guidePoint){buddy.hide();buddyPosition=undefined;return;}
   }
-  const a=screen.getDisplayNearestPoint(guidePoint||p).workArea;
-  const phase=gesturePath?Math.min(1,((performance.now()-gesturePath.started)%2200)/1500):0;
-  const points=gesturePath?.points|| (gesturePath?[gesturePath.start,gesturePath.end]:[]);const index=Math.min(Math.max(0,points.length-2),Math.floor(phase*Math.max(1,points.length-1)));const fraction=phase*Math.max(1,points.length-1)-index;
-  const point=points.length>1?{x:points[index].x+(points[index+1].x-points[index].x)*fraction,y:points[index].y+(points[index+1].y-points[index].y)*fraction}:guidePoint||{x:p.x+19,y:p.y+9};
-  const target={x:Math.max(a.x,Math.min(point.x,a.x+a.width-44)),y:Math.max(a.y,Math.min(point.y,a.y+a.height-44))};
-  if(!buddyPosition)buddyPosition={x:p.x+19,y:p.y+9};
-  if(!guidePoint&&Math.hypot(target.x-buddyPosition.x,target.y-buddyPosition.y)>600)buddyPosition=target;
-  else if(Math.abs(target.x-buddyPosition.x)<0.6&&Math.abs(target.y-buddyPosition.y)<0.6){buddyPosition.x=target.x;buddyPosition.y=target.y;}
-  else{buddyPosition.x+=(target.x-buddyPosition.x)*.25;buddyPosition.y+=(target.y-buddyPosition.y)*.25;}
-  const bx=Math.round(buddyPosition.x),by=Math.round(buddyPosition.y);
-  if(buddyBubble&&guidePoint){
-   const W=296,H=96;
-   const flipLeft=bx+W>a.x+a.width;
-   const flipUp=by+H>a.y+a.height;
-   const flipKey=`${flipLeft}:${flipUp}`;
-   if(flipKey!==buddyFlip){buddyFlip=flipKey;sendBuddyBubble(flipLeft,flipUp);}
-   const wx=flipLeft?Math.max(a.x,bx-(W-44)):bx;
-   const wy=flipUp?Math.max(a.y,by-(H-44)):by;
-   setBuddyBoundsIfChanged(wx,wy,W,H);
+  if(guidePoint){
+   const phase=gesturePath?Math.min(1,((performance.now()-gesturePath.started)%2200)/1500):0;
+   const tip=gesturePath?projectGuidePoint(pointAlongPath(gesturePath.points,phase)):{x:guidePoint.x+cursorTip.x,y:guidePoint.y+cursorTip.y};
+   const display=screen.getDisplayNearestPoint(tip);
+   const placement=placeGuideBuddy(tip,display.bounds,Boolean(buddyBubble));
+   const key=[placement.flipLeft,placement.flipUp,placement.cursorX,placement.cursorY].join(':');
+   if(key!==buddyFlip){
+    buddyFlip=key;
+    sendBuddyBubble(placement.flipLeft,placement.flipUp,placement.cursorX,placement.cursorY);
+   }
+   const {x,y,width,height}=placement.bounds;
+   setBuddyBoundsIfChanged(x,y,width,height);
+   buddyPosition=undefined;
   }else{
-   setBuddyBoundsIfChanged(bx,by,44,44);
+   const area=screen.getDisplayNearestPoint(p).workArea;
+   const target={x:Math.max(area.x,Math.min(p.x+19,area.x+area.width-44)),y:Math.max(area.y,Math.min(p.y+9,area.y+area.height-44))};
+   if(!buddyPosition||Math.hypot(target.x-buddyPosition.x,target.y-buddyPosition.y)>600){
+    buddyPosition=target;
+   }else{
+    const dx=target.x-buddyPosition.x,dy=target.y-buddyPosition.y;
+    buddyPosition.x+=Math.abs(dx)<.6?dx:dx*.25;
+    buddyPosition.y+=Math.abs(dy)<.6?dy:dy*.25;
+   }
+   setBuddyBoundsIfChanged(Math.round(buddyPosition.x),Math.round(buddyPosition.y),44,44);
   }
   if(!buddy.isVisible())buddy.showInactive();
 }

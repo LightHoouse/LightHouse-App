@@ -36,10 +36,11 @@ async function fixture(title,executable=fixturePath,mode){
  return {child,handle};
 }
 const drive=(action,handle,id='saveButton')=>execFileSync(fixturePath,[action,handle,id],{windowsHide:true,timeout:15000});
+const nativeBridge=()=>process.env.LIGHTHOUSE_TEST_EXE?path.join(path.dirname(process.env.LIGHTHOUSE_TEST_EXE),'resources','native','LighthouseBridge.exe'):path.resolve('native/bin/LighthouseBridge.exe');
 test('native resolver uses geometry to disambiguate identical controls',async()=>{
  const target=await fixture('Duplicate controls fixture',fixturePath,'duplicates');
  try{
-  const bridge=process.env.LIGHTHOUSE_TEST_EXE?path.join(path.dirname(process.env.LIGHTHOUSE_TEST_EXE),'resources','native','LighthouseBridge.exe'):path.resolve('native/bin/LighthouseBridge.exe');
+  const bridge=nativeBridge();
   const button={automationId:'saveButton',name:'Simpan',controlType:'Button'};
   const locate=locator=>JSON.parse(execFileSync(bridge,['resolve',target.handle,Buffer.from(JSON.stringify(locator)).toString('base64')],{windowsHide:true,timeout:15000,encoding:'utf8'}));
   const ambiguous=locate(button);
@@ -51,6 +52,28 @@ test('native resolver uses geometry to disambiguate identical controls',async()=
   expect(resolved.resolved).toBe(true);
   expect(resolved.bounds).toEqual(candidate);
  }finally{target.child.kill();}
+});
+test('native watcher requires two nearby clicks on the target',async()=>{
+ const target=await fixture('Double-click fixture');
+ const encode=value=>Buffer.from(JSON.stringify(value)).toString('base64');
+ const locator=encode({automationId:'saveButton',name:'Simpan',controlType:'Button'});
+ const child=spawn(nativeBridge(),['watch',target.handle,locator,'doubleClick',encode({button:'left'})],{windowsHide:true,stdio:['ignore','pipe','inherit']});
+ const recorder=spawn(nativeBridge(),['record',target.handle],{windowsHide:true,stdio:['pipe','pipe','inherit']});
+ const events=[];
+ const captured=[];
+ createInterface({input:child.stdout}).on('line',line=>events.push(JSON.parse(line)));
+ createInterface({input:recorder.stdout}).on('line',line=>captured.push(JSON.parse(line)));
+ const pair=offset=>execFileSync(fixturePath,['click-pair',target.handle,'saveButton',String(offset)],{windowsHide:true,timeout:15000});
+ try{
+  await expect.poll(()=>events.some(event=>event.kind==='ready')).toBe(true);
+  await expect.poll(()=>captured.some(event=>event.kind==='ready')).toBe(true);
+  pair(22);
+  await new Promise(resolve=>setTimeout(resolve,250));
+  expect(events.some(event=>event.kind==='target-clicked')).toBe(false);
+  pair(0);
+  await expect.poll(()=>events.filter(event=>event.kind==='target-clicked').length).toBe(1);
+  await expect.poll(()=>captured.filter(row=>row.kind==='step').map(row=>row.step.event)).toEqual(['click','click','doubleClick']);
+ }finally{child.kill();recorder.kill();target.child.kill();}
 });
 test('cursor-first session: full recording, role isolation, Alt+L context, live target and close',async()=>{
  test.setTimeout(180000);
@@ -171,8 +194,41 @@ test('portable session, local management, shortcuts and native drag/scroll guida
   const encrypted=readFileSync(archive);
   expect(encrypted.subarray(0,3).toString()).toBe('LH2');
   const file=JSON.parse(profileCrypto.decrypt(encrypted));expect(file.format).toBe('lighthouse-recording');expect(file.steps.map(s=>s.event)).toEqual(['dragDrop','scroll']);expect(file.steps[0].motion.points.length).toBeGreaterThan(2);expect(file.steps[0].motion.start[0]).toBeCloseTo(.25,1);
+  const mixedDpi=process.env.LIGHTHOUSE_TEST_MIXED_DPI==='1';
+  if(mixedDpi){
+   const desktop=await student.application.evaluate(({screen})=>{
+    const primary=screen.getPrimaryDisplay();
+    return {left:screen.getAllDisplays().some(d=>d.bounds.x<primary.bounds.x&&d.scaleFactor!==primary.scaleFactor),
+     seam:screen.dipToScreenPoint({x:primary.bounds.x,y:primary.bounds.y+120})};
+   });
+   expect(desktop.left).toBe(true);
+   const move=(x)=>execFileSync(fixturePath,['move-to',copy.handle,String(x),String(desktop.seam.y),'540','620'],{windowsHide:true,timeout:15000});
+   const initialX=desktop.seam.x-240;
+   move(initialX);
+   const canvas=JSON.parse(drive('bounds',copy.handle,'practiceCanvas'));
+   move(Math.round(initialX+desktop.seam.x-canvas.x-canvas.width/2));
+  }
   drive('focus',copy.handle);drive('hotkey','0');const c=student.application.windows().find(p=>p.url().endsWith('/chat.html'));await expect(c.locator('#question')).toBeFocused();
   await c.locator('#question').fill('Practice canvas');await c.locator('#question').press('Enter');await expect(c.locator('.target-found')).toContainText('drag');
+  if(mixedDpi){
+   const canvas=JSON.parse(drive('bounds',copy.handle,'practiceCanvas'));
+   const motion=file.steps[0].motion;
+   const expected=await student.application.evaluate(({screen},{canvas,start,end})=>[start,end].map(([x,y])=>{
+    const point=screen.screenToDipPoint({x:Math.round(canvas.x+canvas.width*x),y:Math.round(canvas.y+canvas.height*y)});
+    return {...point,display:screen.getDisplayNearestPoint(point).id};
+   }),{canvas,start:motion.start,end:motion.end});
+   expect(expected[0].display).not.toBe(expected[1].display);
+   const markerPages=student.application.windows().filter(page=>page.url().endsWith('/marker.html'));
+   await expect.poll(async()=>(await Promise.all(markerPages.map(page=>page.locator('circle').count()))).filter(Boolean).length).toBe(2);
+   for(const [index,selector] of ['.pt-start','.pt-end-core'].entries()){
+    const page=(await Promise.all(markerPages.map(async candidate=>await candidate.locator(selector).count()?candidate:undefined))).find(Boolean);
+    expect(page).toBeDefined();
+    await expect.poll(async()=>{
+     const actual=await page.locator(selector).evaluate(circle=>({x:window.screenX+Number(circle.getAttribute('cx')),y:window.screenY+Number(circle.getAttribute('cy'))}));
+     return Math.max(Math.abs(actual.x-expected[index].x),Math.abs(actual.y-expected[index].y));
+    }).toBeLessThanOrEqual(2);
+   }
+  }
   drive('click',copy.handle,'saveButton');expect(await s.evaluate(()=>window.lighthouse.state().then(s=>s.guidePoint))).not.toBeNull();
   drive('drag',copy.handle,'practiceCanvas');await expect(c.locator('.target-found').first()).toHaveText('Gesture observed');
   await expect(c.locator('.target-found').last()).toContainText('Scroll');

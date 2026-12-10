@@ -51,6 +51,11 @@ class TestFixture {
   var handle=new IntPtr(long.Parse(args[1]));
   if(args[0]=="focus"){keybd_event(0x12,0,0,UIntPtr.Zero);keybd_event(0x12,0,2,UIntPtr.Zero);SetForegroundWindow(handle);Thread.Sleep(150);return;}
   if(args[0]=="move"){MoveWindow(handle,750,350,500,300,true);return;}
+  if(args[0]=="move-to"){
+    if(!MoveWindow(handle,int.Parse(args[2]),int.Parse(args[3]),int.Parse(args[4]),int.Parse(args[5]),true))
+      throw new Exception("Could not move the fixture window");
+    return;
+  }
   if(args[0]!="hide"&&args[0]!="bounds"){if(IsIconic(handle))ShowWindow(handle,9);keybd_event(0x12,0,0,UIntPtr.Zero);keybd_event(0x12,0,2,UIntPtr.Zero);SetForegroundWindow(handle);Thread.Sleep(250);}
   var root=AutomationElement.FromHandle(handle);
   if(args[0]=="bounds-at"){
@@ -70,7 +75,15 @@ class TestFixture {
     if(args[0]=="scroll"){mouse_event(0x800,0,0,unchecked((uint)-120),UIntPtr.Zero);Thread.Sleep(300);return;}
     mouse_event(2,0,0,0,UIntPtr.Zero);for(int i=1;i<=15;i++){int x=sx+(ex-sx)*i/15,y=sy+(ey-sy)*i/15;if(args[0]=="stroke"){double angle=2*Math.PI*i/15;x=sx+(int)((ex-sx)*.5*(1-Math.Cos(angle)));y=sy+(int)((ey-sy)*.2*Math.Sin(angle));}var desktop=SystemInformation.VirtualScreen;mouse_event(0xC001,(uint)((x-desktop.X)*65535/(desktop.Width-1)),(uint)((y-desktop.Y)*65535/(desktop.Height-1)),0,UIntPtr.Zero);Thread.Sleep(40);}mouse_event(4,0,0,0,UIntPtr.Zero);Thread.Sleep(300);return;
   }
-  var r=element.Current.BoundingRectangle;SetCursorPos((int)(r.X+r.Width/2),(int)(r.Y+r.Height/2));Thread.Sleep(50);mouse_event(2,0,0,0,UIntPtr.Zero);Thread.Sleep(150);mouse_event(4,0,0,0,UIntPtr.Zero);
+  var r=element.Current.BoundingRectangle;
+  if(args[0]=="click-pair"){
+    int offset=int.Parse(args[3]),x=(int)(r.X+r.Width/2),y=(int)(r.Y+r.Height/2);
+    SetCursorPos(x-offset,y);Thread.Sleep(25);mouse_event(2,0,0,0,UIntPtr.Zero);mouse_event(4,0,0,0,UIntPtr.Zero);
+    Thread.Sleep(60);
+    SetCursorPos(x+offset,y);Thread.Sleep(25);mouse_event(2,0,0,0,UIntPtr.Zero);mouse_event(4,0,0,0,UIntPtr.Zero);
+    return;
+  }
+  SetCursorPos((int)(r.X+r.Width/2),(int)(r.Y+r.Height/2));Thread.Sleep(50);mouse_event(2,0,0,0,UIntPtr.Zero);Thread.Sleep(150);mouse_event(4,0,0,0,UIntPtr.Zero);
   if(args[0]=="type"){for(int i=0;i<3;i++){keybd_event(0x41,0,0,UIntPtr.Zero);Thread.Sleep(100);keybd_event(0x41,0,2,UIntPtr.Zero);Thread.Sleep(80);}}
  }
 }
