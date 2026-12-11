@@ -46,7 +46,7 @@ try{
   {process:'Figma',title:'Login page – Figma',pauseBefore:90,steps:['Prototype tab','Select button','Add interaction','On click','Navigate to','Dashboard frame','Smart animate','Duration 300','Ease out','Select field','While focused','Change to','Focused variant','Preview','Present','Share','Copy link','Comment']},
  ];
  const recordingId=randomUUID(),steps=[];
- let at=now-58*min,seq=0;
+ let at=now-40*min,seq=0;
  for(const section of lesson){
   if(section.pauseBefore)at+=section.pauseBefore*1000;
   section.steps.forEach((name,i)=>{
@@ -58,38 +58,40 @@ try{
    steps.push(step);
   });
  }
- await db.collection('recordings').insertOne({recordingId,groupId:group.groupId,name:'Build a login page in Figma',process:'*',status:'recording',createdAt:now-58*min,nextSeq:steps.length,expiresAt});
+ await db.collection('recordings').insertOne({recordingId,groupId:group.groupId,name:'Build a login page in Figma',process:'*',status:'recording',createdAt:now-41*min,nextSeq:steps.length,expiresAt});
  await db.collection('recordedSteps').insertMany(steps);
  const total=steps.length;
 
  // [name, steps completed, minutes on the current step, questions, blocked reason, asked for help]
  const roster=[
-  ['Rina Kartika',41,7.2,3,null,true],['Bagas Pratama',42,5.8,2,null,false],['Nadia Putri',40,5.1,1,'target',false],['Dimas Aditya',24,4.6,2,null,false],['Sekar Ayu',43,3.9,2,null,false],
-  ['Fajar Nugroho',20,2.7,0,null,false],['Intan Lestari',55,2.4,1,null,false],['Yoga Saputra',62,2.2,0,null,false],
-  ['Tania Halim',66,1.4,0,null,false],['Reza Firmansyah',58,1.1,1,null,false],['Putri Amelia',47,0.9,0,null,false],['Wulan Sari',72,0.7,0,null,false],['Kevin Tan',78,0.5,0,null,false],
-  ['Laras Ningsih',80,0.4,1,null,false],['Andi Wijaya',36,0.8,0,null,false],['Hendra Gunawan',50,1.6,0,null,false],
+  ['Rina Kartika',total-14,0,3,null,true],['Nadia Putri',total-11,0,1,'target',false],['Dimas Aditya',total-18,0,2,null,false],['Bagas Pratama',total-9,0,2,null,false],
+  ['Fajar Nugroho',total-5,0,0,null,false],['Intan Lestari',total-4,0,1,null,false],['Yoga Saputra',total-3,0,0,null,false],
+  ['Tania Halim',total-2,0,0,null,false],['Reza Firmansyah',total-2,0,1,null,false],['Putri Amelia',total-1,0,0,null,false],['Wulan Sari',total-1,0,0,null,false],['Kevin Tan',total-1,0,0,null,false],
+  ['Laras Ningsih',total-1,0,1,null,false],['Andi Wijaya',total-2,0,0,null,false],['Hendra Gunawan',total-1,0,0,null,false],['Sekar Ayu',total-6,0,2,null,false],
   ['Michael Santoso',total,0,0,null,false],['Grace Natalia',total,0,1,null,false],['Bima Sakti',total,0,0,null,false],
  ];
  const questionPool={target:['The Auto layout button is not there','Where is Auto layout?'],form:['My field does not stretch','How do I get the eye icon?','Spacing looks different from yours'],button:['Create component is greyed out','How do I add a variant?'],other:['Which frame should I pick?']};
  for(const [name,done,minutesHere,questionCount,reason,help] of roster){
   const joined=await (await fetch(base+'/v1/join',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name,code:session.group.code})})).json();
-  const memberId=joined.memberId,acks=[];
-  const lag=Math.max(1,(total-done)*0.18);
-  const lastDoneAt=now-minutesHere*min-2000;
+  const memberId=joined.memberId,acks=[];const current=Math.min(done,total-1);
+  // Students do each step a little after the assistant; those further back are slower.
+  const lag=0.4+(total-done)*0.12;
+  const lastDoneAt=now-2000;
   for(let i=0;i<Math.min(done,total);i++){
-   const startAt=Math.min(steps[i].timestamp+lag*min,lastDoneAt-(done-i)*20_000);
-   acks.push({cmdId:randomUUID(),stepId:steps[i].stepId,resolved:true,strategy:'uia',groupId:group.groupId,memberId,at:startAt,expiresAt});
-   acks.push({cmdId:randomUUID(),stepId:steps[i].stepId,resolved:true,strategy:'uia',interaction:steps[i].event==='dragDrop'?'gesture-completed':'target-clicked',groupId:group.groupId,memberId,at:startAt+12_000,expiresAt});
+   const startAt=Math.min(steps[i].timestamp+lag*min*(i/total),lastDoneAt-(done-i)*15_000);
+   // Most students follow the assistant on their own; Lighthouse only sees which step they reached.
+   const guided=questionCount>0&&i===current-1;
+   if(guided)acks.push({cmdId:randomUUID(),stepId:steps[i].stepId,resolved:true,strategy:'uia',groupId:group.groupId,memberId,at:startAt,expiresAt});
+   acks.push({cmdId:randomUUID(),stepId:steps[i].stepId,resolved:true,strategy:guided?'uia':'follow',interaction:guided?(steps[i].event==='dragDrop'?'gesture-completed':'target-clicked'):'followed',groupId:group.groupId,memberId,at:startAt+12_000,expiresAt});
   }
-  const current=Math.min(done,total-1);
-  if(done<total)acks.push({cmdId:randomUUID(),stepId:steps[current].stepId,resolved:!reason,strategy:'uia',...(reason?{blockedBy:reason}:{}),groupId:group.groupId,memberId,at:now-minutesHere*min,expiresAt});
+  if(done<total&&(reason||questionCount))acks.push({cmdId:randomUUID(),stepId:steps[current].stepId,resolved:!reason,strategy:'uia',...(reason?{blockedBy:reason}:{}),groupId:group.groupId,memberId,at:now-minutesHere*min,expiresAt});
   await db.collection('guideAcks').insertMany(acks);
   const pool=reason?questionPool.target:current>=39&&current<57?questionPool.button:current>=17&&current<39?questionPool.form:questionPool.other;
   const questions=Array.from({length:questionCount},(_,q)=>({questionId:randomUUID(),groupId:group.groupId,memberId,name,question:pool[q%pool.length],answer:q%3===2?null:'Select the frame, then press Shift + A to add auto layout.',answerMode:q%3===1?'explain':q%3===2?'clarify':'guide',stepId:steps[current].stepId,contextStepId:steps[current].stepId,activeProcess:'Figma',source:'ai',at:now-minutesHere*min+(q+1)*40_000,expiresAt}));
   if(questions.length)await db.collection('questions').insertMany(questions);
-  await db.collection('members').updateOne({memberId},{$set:{promptsUsed:questionCount+(name==='Rina Kartika'?7:0),joinedAt:now-57*min,device:{deviceId:randomUUID(),localIps:['192.168.1.'+(10+roster.findIndex(r=>r[0]===name))]},
+  await db.collection('members').updateOne({memberId},{$set:{promptsUsed:questionCount+(name==='Rina Kartika'?7:0),joinedAt:now-41*min,followAt:now-5000,lastActiveAt:now-(name==='Dimas Aditya'?6*min:20_000),device:{deviceId:randomUUID(),localIps:['192.168.1.'+(10+roster.findIndex(r=>r[0]===name))]},
    ...(help?{helpRequestedAt:now-90_000}:{}),
-   ...(done<total?{guideProgress:{cmdId:randomUUID(),stepId:steps[current].stepId,recordingId,seq:current+1,app:'Figma',event:steps[current].event,target:steps[current].target.name,state:reason?'blocked':'waiting',reason,at:now-minutesHere*min}}:{})}});
+   ...(done<total&&(reason||questionCount)?{guideProgress:{cmdId:randomUUID(),stepId:steps[current].stepId,recordingId,seq:current+1,app:'Figma',event:steps[current].event,target:steps[current].target.name,state:reason?'blocked':'waiting',reason,at:now-minutesHere*min}}:{})}});
  }
 
  await panel.evaluate(()=>document.fonts.ready);

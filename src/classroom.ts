@@ -17,11 +17,11 @@ export type Cell = 'done' | 'onTrack' | 'slow' | 'stuck' | 'todo';
 type Ack = { memberId: string; stepId: string; at: number; resolved?: boolean; interaction?: string; blockedBy?: string };
 type Question = { memberId: string; name?: string; stepId?: string | null; contextStepId?: string | null; activeProcess?: string | null; question: string; answer?: string | null; answerMode?: string; source?: string; at: number; answeredAt?: number };
 export type QuestionView = { memberId: string; name: string; text: string; at: number; askedOnStep: number | null; pointedToStep: number | null; app: string; mode: 'guide' | 'explain' | 'clarify' | 'unanswered'; answer: string | null };
-export type StuckReason = { kind: 'time' | 'blocked' | 'help' | 'questions'; text: string };
+export type StuckReason = { kind: 'time' | 'blocked' | 'help' | 'questions' | 'idle'; text: string };
 type Student = {
   memberId: string; name: string; device?: { localIps?: string[] } | null; peerIp?: string | null; joinedAt?: number; leftAt?: number;
   promptsUsed?: number; promptLimitOverride?: number; guideProgress?: { stepId?: string; seq?: number; state?: string; reason?: string | null; at?: number } | null;
-  helpRequestedAt?: number; helpedAt?: number; assistantComingAt?: number;
+  helpRequestedAt?: number; helpedAt?: number; assistantComingAt?: number; lastActiveAt?: number; followAt?: number;
 };
 export type ClassroomRaw = {
   now: number;
@@ -41,6 +41,7 @@ export type StudentView = {
   helpRequestedAt: number | null; helpedAt: number | null; comingAt: number | null; history: HistoryItem[];
   reasons: StuckReason[]; questionsHere: number; recentQuestions: QuestionView[];
   part: number; partCells: PartCell[]; partTimes: (number | null)[]; stepInPart: number;
+  behindSteps: number; behindMs: number | null; timeOnStep: number | null; lastActiveAt: number | null; tracked: boolean;
 };
 export type StepView = PlanStep & {
   index: number; medianMs: number | null; onStep: number; stuck: number; slow: number; questions: number;
@@ -118,35 +119,43 @@ export function buildClassroom(raw: ClassroomRaw, plan: PlanStep[], rawSteps: { 
     const entered: (number | null)[] = Array(total).fill(null);
     const completed: (number | null)[] = Array(total).fill(null);
     const acks = (acksByMember.get(student.memberId) ?? []).slice().sort((a, b) => a.at - b.at);
-    let lastIndex = -1, lastAt: number | null = null, lastBlocked: string | null = null;
+    let lastAt: number | null = null, lastBlocked: string | null = null, lastCompletedAt: number | null = null;
     for (const ack of acks) {
       const index = indexOf(ack.stepId);
       if (index < 0) continue;
-      if (entered[index] === null) entered[index] = ack.at;
-      if (ack.interaction && completed[index] === null) completed[index] = ack.at;
-      lastIndex = index; lastAt = ack.at; lastBlocked = ack.resolved === false ? ack.blockedBy ?? 'target' : null;
+      // Steps the student did on their own arrive as "followed": they started when the previous step ended.
+      if (entered[index] === null) entered[index] = ack.interaction === 'followed' ? Math.min(ack.at, lastCompletedAt ?? ack.at) : ack.at;
+      if (ack.interaction && completed[index] === null) { completed[index] = ack.at; lastCompletedAt = ack.at; }
+      lastAt = ack.at; lastBlocked = ack.resolved === false ? ack.blockedBy ?? 'target' : null;
     }
-    // Moving to a later step means the earlier steps were finished by then.
-    for (let i = 0; i < total; i++) {
-      if (entered[i] === null || completed[i] !== null) continue;
-      const later = entered.slice(i + 1).filter((v): v is number => v !== null);
+    // Moving to a later step means the earlier ones were finished (or skipped) by then.
+    for (let i = total - 2; i >= 0; i--) {
+      if (completed[i] !== null) continue;
+      const later = [entered[i + 1], completed[i + 1]].filter((v): v is number => v !== null);
       if (later.length) completed[i] = Math.min(...later);
     }
     timing.set(student.memberId, { entered, completed });
 
+    const tracked = acks.length > 0 || Boolean(student.followAt) || Boolean(student.lastActiveAt);
+    let through = -1;
+    for (let i = 0; i < total; i++) if (completed[i] !== null) through = i;
     const progressIndex = indexOf(student.guideProgress?.stepId);
-    let current = progressIndex >= 0 ? progressIndex : lastIndex;
-    const finishedLast = total > 0 && completed[total - 1] !== null;
-    let completedCount = completed.filter(v => v !== null).length;
-    if (current >= 0 && completed[current] !== null && current < total - 1) current = current + 1;
-    const done = finishedLast && completedCount >= total;
+    let current = tracked ? Math.min(total - 1, through + 1) : -1;
+    if (progressIndex > current && student.guideProgress?.state !== 'completed' && (student.guideProgress?.at ?? 0) >= (lastCompletedAt ?? 0)) current = progressIndex;
+    const done = total > 0 && through === total - 1;
     if (done) current = total;
+    let completedCount = completed.filter(v => v !== null).length;
     // A step cannot be started before the assistant recorded it (students who caught up wait for it).
     const recordedAt = current >= 0 && current < total ? plan[current].timestamp ?? null : null;
-    const startedAt = current >= 0 && current < total ? entered[current] ?? lastAt : null;
+    const startedAt = current >= 0 && current < total ? entered[current] ?? lastCompletedAt ?? lastAt ?? student.joinedAt ?? null : null;
     const since = startedAt !== null && recordedAt !== null && recordedAt <= now ? Math.max(startedAt, recordedAt) : startedAt;
-    const sinceMs = since !== null ? Math.max(0, now - since) : null;
-    const blocked = student.guideProgress?.state === 'blocked' ? student.guideProgress.reason ?? lastBlocked : null;
+    const timeOnStep = since !== null ? Math.max(0, now - since) : null;
+    // During a live lesson, "behind" means how long ago the assistant did the step this student still has to do.
+    const behindSteps = current >= 0 && !done ? total - current : 0;
+    const behindMs = live && current >= 0 && !done && recordedAt !== null ? Math.max(0, now - Math.max(recordedAt, student.joinedAt ?? 0)) : null;
+    const sinceMs = live ? behindMs : timeOnStep;
+    const inactiveMs = student.lastActiveAt ? Math.max(0, now - student.lastActiveAt) : null;
+    const blocked = student.guideProgress?.state === 'blocked' && progressIndex === current ? student.guideProgress.reason ?? lastBlocked : null;
     const left = Boolean(student.leftAt);
     let status: StudentStatus;
     if (done) status = live ? 'caughtUp' : 'done';
@@ -154,14 +163,19 @@ export function buildClassroom(raw: ClassroomRaw, plan: PlanStep[], rawSteps: { 
     else if (blocked || student.helpRequestedAt || (sinceMs ?? 0) >= STUCK_MS) status = 'stuck';
     else if ((sinceMs ?? 0) >= SLOW_MS) status = 'slow';
     else status = 'onTrack';
+    // Someone who is clicking away and only a step or two behind probably did a step differently; do not raise an alarm.
+    if (live && status === 'stuck' && !blocked && !student.helpRequestedAt && behindSteps <= 2 && inactiveMs !== null && inactiveMs < 60_000) status = 'slow';
     if (left && status !== 'done' && status !== 'caughtUp') status = 'idle';
     const blockedText: Record<string, string> = { app: 'The app from the tutorial is not open on their PC', page: 'Their browser is on a different page', target: 'Lighthouse could not find the button on their screen', lost: 'The button moved or disappeared before they clicked it' };
     const memberQuestions = questionsByMember.get(student.memberId) ?? [];
     const questionsHere = current >= 0 ? memberQuestions.filter(q => questionStep(q) === current).length : 0;
     const reasons: StuckReason[] = [];
     if (status !== 'done' && status !== 'caughtUp' && status !== 'idle') {
-      if ((sinceMs ?? 0) >= STUCK_MS) reasons.push({ kind: 'time', text: `No progress for ${Math.floor((sinceMs ?? 0) / 60000)} min (limit ${STUCK_MS / 60000} min)` });
-      else if ((sinceMs ?? 0) >= SLOW_MS) reasons.push({ kind: 'time', text: `On this step for ${Math.floor((sinceMs ?? 0) / 60000)} min, slower than the ${Math.round(SLOW_MS / 60000)} min warning` });
+      const minutes = Math.floor((sinceMs ?? 0) / 60000);
+      if (live && (sinceMs ?? 0) >= SLOW_MS) reasons.push({ kind: 'time', text: `${minutes} min behind you · ${behindSteps} step${behindSteps === 1 ? '' : 's'} to catch up` });
+      else if ((sinceMs ?? 0) >= STUCK_MS) reasons.push({ kind: 'time', text: `No progress for ${minutes} min (limit ${STUCK_MS / 60000} min)` });
+      else if ((sinceMs ?? 0) >= SLOW_MS) reasons.push({ kind: 'time', text: `On this step for ${minutes} min, slower than the ${Math.round(SLOW_MS / 60000)} min warning` });
+      if (live && inactiveMs !== null && inactiveMs >= STUCK_MS) reasons.push({ kind: 'idle', text: `No clicks in the tutorial app for ${Math.floor(inactiveMs / 60000)} min` });
       if (blocked) reasons.push({ kind: 'blocked', text: blockedText[blocked] ?? 'The guide could not continue on their screen' });
       if (student.helpRequestedAt) reasons.push({ kind: 'help', text: 'Asked you to come to their desk' });
       if (questionsHere >= 2) reasons.push({ kind: 'questions', text: `Asked ${questionsHere} questions on this step` });
@@ -184,7 +198,7 @@ export function buildClassroom(raw: ClassroomRaw, plan: PlanStep[], rawSteps: { 
     const partTimes = parts.map(p => {
       let sum = 0, any = false;
       for (let i = p.start; i <= p.end; i++) if (stepTimes[i] !== null) { sum += stepTimes[i]!; any = true; }
-      if (!done && current >= p.start && current <= p.end && sinceMs !== null) { sum += sinceMs; any = true; }
+      if (!done && current >= p.start && current <= p.end && timeOnStep !== null) { sum += timeOnStep; any = true; }
       return any ? sum : null;
     });
     const stepInPart = part >= 0 && !done ? current - parts[part].start : -1;
@@ -200,7 +214,7 @@ export function buildClassroom(raw: ClassroomRaw, plan: PlanStep[], rawSteps: { 
     if (student.helpRequestedAt) history.push({ at: student.helpRequestedAt, kind: 'help', title: 'Asked for the assistant' });
     if (student.assistantComingAt) history.push({ at: student.assistantComingAt, kind: 'coming', title: 'Assistant is on the way' });
     if (student.helpedAt) history.push({ at: student.helpedAt, kind: 'helped', title: 'Marked as helped' });
-    if (status === 'stuck' && since !== null) history.push({ at: now, kind: 'stuck', title: `Still on Step ${current + 1}`, detail: `${Math.round((sinceMs ?? 0) / 60000)} min without progress` });
+    if (status === 'stuck' && sinceMs !== null) history.push({ at: now, kind: 'stuck', title: `Still on Step ${current + 1}`, detail: live ? `${Math.round(sinceMs / 60000)} min behind you` : `${Math.round(sinceMs / 60000)} min without progress` });
     history.sort((a, b) => b.at - a.at);
 
     return {
@@ -214,6 +228,7 @@ export function buildClassroom(raw: ClassroomRaw, plan: PlanStep[], rawSteps: { 
       history: history.slice(0, 40),
       reasons, questionsHere, recentQuestions: memberQuestions.slice().sort((a, b) => b.at - a.at).slice(0, 20).map(toQuestionView),
       part, partCells, partTimes, stepInPart,
+      behindSteps, behindMs, timeOnStep, lastActiveAt: student.lastActiveAt ?? null, tracked,
     };
   });
 

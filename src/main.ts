@@ -15,6 +15,7 @@ import {placeChat,dockChatAway} from './chat-placement.js';
 import {redactDeep,redactText} from './redact.js';
 import {buildClassroom,type ClassroomRaw,type PlanStep} from './classroom.js';
 import {buildParts,partOf} from './parts.js';
+import {matchFollow,inTutorialApp} from './follow.js';
 import {cursorTip,fitAround,placeGuideBuddy,pointAlongPath,pointInRect,toDip,type Point,type Rect} from './guide-geometry.js';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
@@ -384,6 +385,81 @@ const stepActionSchema=z.object({stepId:z.string().uuid()}).strict();
 
 // Students poll a small inbox for announcements and assistant nudges.
 let inboxSince=0,inboxBusy=false,helpRequested=false,caughtUp=false,caughtUpSeq=0;
+// Follow-along: matches the student's own clicks to the recorded steps on this PC.
+let follower:ChildProcess|undefined,followRestart:ReturnType<typeof setTimeout>|undefined;
+let followPlan:{recordingId:string;steps:any[];nextSeq:number;live:boolean}|undefined,followIndex=-1,followQueue:{stepId:string;at:number}[]=[],followActiveAt=0,followSentActiveAt=0,followSentAt=0,followFlushTimer:ReturnType<typeof setTimeout>|undefined,followRefreshing=false;
+function startFollower(){
+ if(session?.role!=='student'||follower||quitting||process.platform!=='win32')return;
+ const child=spawn(nativePath(),['follow'],{windowsHide:true,stdio:['pipe','pipe','ignore']});follower=child;
+ createInterface({input:child.stdout!}).on('line',line=>{try{const row=JSON.parse(line.replace(/^\uFEFF/,''));if(row.kind==='step'&&follower===child)onFollowEvent(row.step);}catch{}});
+ child.on('exit',()=>{if(follower!==child)return;follower=undefined;if(session?.role==='student'&&!quitting)followRestart=setTimeout(startFollower,5000);});
+ child.on('error',()=>{});
+ void refreshFollowPlan();
+}
+function stopFollower(){
+ if(followRestart)clearTimeout(followRestart);followRestart=undefined;
+ const child=follower;follower=undefined;
+ try{child?.stdin?.write('\n');}catch{}child?.kill();
+ followPlan=undefined;followIndex=-1;followQueue=[];followActiveAt=0;followSentActiveAt=0;
+}
+async function refreshFollowPlan(){
+ if(session?.role!=='student'||followRefreshing)return;
+ followRefreshing=true;const owner=session;
+ try{
+  const group=await api('/v1/group');
+  if(session!==owner)return;
+  const rec=(group.recordings||[]).filter((r:any)=>Number(r.nextSeq||0)>0).sort((a:any,b:any)=>b.createdAt-a.createdAt)[0];
+  if(!rec){followPlan=undefined;return;}
+  const live=rec.status==='recording';
+  if(followPlan&&followPlan.recordingId===rec.recordingId&&followPlan.nextSeq===Number(rec.nextSeq)){followPlan.live=live;return;}
+  const data=await api('/v1/recordings/'+rec.recordingId+'/steps?compact=1');
+  if(session!==owner)return;
+  const steps=normalizeStepFlow(Array.isArray(data?.steps)?data.steps:[],'');
+  if(!followPlan||followPlan.recordingId!==rec.recordingId){followIndex=-1;followQueue=[];}
+  followPlan={recordingId:rec.recordingId,steps,nextSeq:Number(rec.nextSeq),live};
+  sendIsland();
+ }catch{}finally{followRefreshing=false;}
+}
+function onFollowEvent(step:any){
+ const plan=followPlan;if(!plan||!plan.steps.length)return;
+ if(inTutorialApp(plan.steps,step))followActiveAt=Number(step.timestamp)||Date.now();
+ const next=matchFollow(plan.steps,followIndex,step);
+ if(next<=followIndex)return;
+ followIndex=next;
+ const matched=plan.steps[next];
+ followQueue.push({stepId:matched.stepId,at:Number(step.timestamp)||Date.now()});
+ if(followQueue.length>200)followQueue.splice(0,followQueue.length-200);
+ // Keep "Next step" and the AI context in line with where the student really is.
+ if(!guideWatcher){
+  lastRecording=plan.recordingId;lastSeq=matched.seq;lastStepId=matched.stepId;
+  if(cachedPlan&&cachedPlan.recordingId===plan.recordingId){const index=cachedPlan.steps.findIndex(s=>s.stepId===matched.stepId);if(index>cachedPlan.index)cachedPlan.index=index;}
+ }
+ if(followFlushTimer)clearTimeout(followFlushTimer);
+ followFlushTimer=setTimeout(()=>{followFlushTimer=undefined;void flushFollow();},2000);
+ sendIsland();
+}
+async function flushFollow(force=false){
+ const plan=followPlan;
+ if(session?.role!=='student'||!plan)return;
+ const activeChanged=followActiveAt>followSentActiveAt;
+ if(!followQueue.length&&!(activeChanged&&(force||Date.now()-followSentAt>=30000)))return;
+ const steps=followQueue.splice(0,50);
+ try{
+  await api('/v1/follow',{recordingId:plan.recordingId,steps,activeAt:followActiveAt||null,clientNow:Date.now()});
+  followSentAt=Date.now();followSentActiveAt=followActiveAt;
+ }catch{followQueue.unshift(...steps);}
+}
+/** How far the student is from the assistant during a live recording. */
+function followStatus(){
+ const plan=followPlan;
+ if(!plan||!plan.steps.length)return null;
+ const guided=cachedPlan&&cachedPlan.recordingId===plan.recordingId?cachedPlan.steps[cachedPlan.index]?.stepId:undefined;
+ const guidedIndex=guided?plan.steps.findIndex(s=>s.stepId===guided):-1;
+ const done=Math.max(followIndex,guidedIndex);
+ const behind=plan.steps.length-1-done;
+ const next=plan.steps[Math.min(plan.steps.length-1,done+1)];
+ return {live:plan.live,done,total:plan.steps.length,behind:Math.max(0,behind),behindMs:behind>0&&next?.timestamp?Math.max(0,Date.now()-Number(next.timestamp)):0,app:friendlyAppName(next?.window?.process||''),assistantApp:friendlyAppName(plan.steps.at(-1)?.window?.process||''),assistantPart:(()=>{const parts=buildParts(plan.steps.map(s=>({stepId:s.stepId,seq:s.seq,process:s.window?.process,title:s.window?.title,url:s.window?.url??null,timestamp:Number(s.timestamp)||undefined,label:s.target?.name||''})));return parts.length;})()};
+}
 function chatNotice(text:string,kind='notice'){
  if(!chat||chat.isDestroyed())return;
  chat.webContents.send('chat:notice',{text,kind});
@@ -457,7 +533,7 @@ function islandPayload(){
   recording:session.role==='assistant'&&recordingId?{active:true,paused:!recording,elapsedMs:elapsedRecording(),captured,part:islandClass?.parts?.at?.(-1)?.name??''}:null,
   class:session.role==='assistant'?islandClass:null,
   student:session.role==='student'?{
-   step:plan&&plan.steps.length?studentPartInfo(plan):null,caughtUp,
+   step:plan&&plan.steps.length?studentPartInfo(plan):followPlan&&followPlan.steps.length&&followIndex>=0?studentPartInfo({steps:followPlan.steps,index:Math.min(followPlan.steps.length-1,followIndex+1)}):null,caughtUp,follow:followStatus(),following:Boolean(follower),
    guiding:Boolean(guidePoint),helpRequested,askEnabled:islandStudent?.askEnabled!==false,prompt:islandStudent?.prompt??null,
    instruction:buddyBubble?.text??'',
    lastQuestion:[...conversation].reverse().find(turn=>turn.role==='user')?.content?.slice(0,140)??'',
@@ -594,6 +670,7 @@ async function openChat(capturedContext?:WindowInfo){
  chat.webContents.send('chat:open',{context:studentContext?.process||'Desktop'});chat.show();forceFocusChat();chat.webContents.send('chat:open',{context:studentContext?.process||'Desktop'});setTimeout(()=>{forceFocusChat();},80);update();
 }
 function syncRole(){
+ if(session?.role==='student')startFollower();else stopFollower();
  scheduleBuddy();inboxSince=0;helpRequested=false;caughtUp=false;caughtUpSeq=0;islandClass=null;islandStudent=null;islandFetchedAt=0;syncIsland();void refreshIsland(true);
  globalShortcut.unregisterAll();shortcutHelper?.kill();shortcutHelper=undefined;hotkey=false;
  if(session?.role==='student'){
@@ -926,7 +1003,7 @@ app.whenReady().then(async()=>{
  screen.on('display-removed',refreshGuideDisplays);
  syncRole();
  const openedFile=fileArgument(process.argv);if(openedFile)void previewRecording(openedFile).catch(e=>dialog.showErrorBox('Unable to open recording',e.message));
- setInterval(()=>{if(session?.role==='assistant')void management().catch(()=>{});},30000).unref();setInterval(()=>{void pollInbox();},8000).unref();setInterval(()=>{void refreshIsland();},5000).unref();
+ setInterval(()=>{if(session?.role==='assistant')void management().catch(()=>{});},30000).unref();setInterval(()=>{void pollInbox();},8000).unref();setInterval(()=>{void refreshFollowPlan().then(()=>flushFollow());},15000).unref();setInterval(()=>{void refreshIsland();},5000).unref();
  setInterval(()=>{if(recordingId&&!upload&&!permanentSyncError&&Date.now()>=nextUploadAt){if(stopRequested)void stop().catch(()=>{});else if(queue.length)void flush().catch(()=>{});}},5000).unref();
 });
 let buddyTimer:ReturnType<typeof setTimeout>|undefined;
@@ -973,4 +1050,4 @@ function tickBuddy(){
 }
 
 app.on('window-all-closed',()=>{});
-app.on('before-quit',event=>{if(!quitting){event.preventDefault();void quit();return;}globalShortcut.unregisterAll();nativeClient.close();shortcutHelper?.kill();guideWatcher?.kill();recorder?.kill();});
+app.on('before-quit',event=>{if(!quitting){event.preventDefault();void quit();return;}globalShortcut.unregisterAll();nativeClient.close();shortcutHelper?.kill();guideWatcher?.kill();recorder?.kill();stopFollower();});

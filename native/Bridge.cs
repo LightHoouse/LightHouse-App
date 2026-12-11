@@ -66,6 +66,8 @@ class Bridge {
   static bool Down(int key){return (GetAsyncKeyState(key)&0x8000)!=0;}
   static string[] Modifiers(){var list=new List<string>();if(Down(17))list.Add("Control");if(Down(16))list.Add("Shift");if(Down(18))list.Add("Alt");if(Down(91)||Down(92))list.Add("Meta");if(Down(32))list.Add("Space");return list.ToArray();}
   static bool RecordAll;
+  // Follow mode runs on student PCs: it only reports which control was used, with no UI snapshots or element details.
+  static bool Follow;
   static bool HasDisplayBounds;
   static int DisplayX,DisplayY,DisplayW,DisplayH;
   static bool InSelectedDisplay(Point p){return !HasDisplayBounds||(p.x>=DisplayX&&p.x<DisplayX+DisplayW&&p.y>=DisplayY&&p.y<DisplayY+DisplayH);}
@@ -255,8 +257,10 @@ class Bridge {
     string url=BrowserUrl(Window,proc);
     object winObj=url!=null?(object)new {process=proc,title=title,url=url}:new {process=proc,title=title};
     var row=new Dictionary<string,object>{{"eventId",Guid.NewGuid().ToString()},{"event",kind},{"target",t},{"window",winObj},{"timestamp",now}};
+    if(!Follow){
     Dictionary<string,object> pre;Prior.TryGetValue(Window.ToInt64(),out pre);
     row["capture"]=new Dictionary<string,object>{{"surface","uia"},{"preState",pre},{"postState",null},{"details",Details(e)},{"env",new {os=Environment.OSVersion.ToString(),dpi=(int?)null,resolution=new int[]{Screen.PrimaryScreen.Bounds.Width,Screen.PrimaryScreen.Bounds.Height},monitorCount=Screen.AllScreens.Length,locale=System.Globalization.CultureInfo.CurrentCulture.Name}}};
+    }
     if(direction!=null)row["direction"]=direction;
     if(motion!=null)row["motion"]=motion;
     if(pointNorm!=null)row["pointNorm"]=pointNorm;
@@ -267,7 +271,7 @@ class Bridge {
       if(PendingClick!=null&&PendingClickWindow==Window&&PendingClickTarget==signature&&PendingClickPosition.HasValue&&clickPosition.HasValue&&IsDoubleClick(PendingClickPosition.Value,PendingClickTime,clickPosition.Value,clickTime)){
         row["event"]="doubleClick";
         row["eventId"]=PendingClick["eventId"];
-        ((Dictionary<string,object>)row["capture"])["preState"]=((Dictionary<string,object>)PendingClick["capture"])["preState"];
+        if(row.ContainsKey("capture")&&PendingClick.ContainsKey("capture"))((Dictionary<string,object>)row["capture"])["preState"]=((Dictionary<string,object>)PendingClick["capture"])["preState"];
         PendingClick=null;
         DispatchStep(Window,now,row);
       }else{
@@ -290,7 +294,7 @@ class Bridge {
     PendingClick=null;
   }
   static void DispatchStep(IntPtr window,long timestamp,Dictionary<string,object> row){
-    Enrich.Add(Tuple.Create(timestamp+400,window,row));
+    if(!Follow)Enrich.Add(Tuple.Create(timestamp+400,window,row));
     Write(new {kind="step",step=row});
   }
   static IntPtr OnMouse(int code,IntPtr message,IntPtr data) {
@@ -483,7 +487,7 @@ class Bridge {
         }
         if(observed!=IntPtr.Zero) {
           if(RecordAll)Window=foreground;
-          if(tick-lastSnapshot>1200){
+          if(!Follow&&tick-lastSnapshot>1200){
             foreach(var previous in new List<long>(Prior.Keys))if(!IsWindow(new IntPtr(previous)))Prior.Remove(previous);
             if(Prior.Count>=64&&!Prior.ContainsKey(Window.ToInt64()))Prior.Clear();
             Prior[Window.ToInt64()]=State(Window);lastSnapshot=tick;
@@ -821,6 +825,7 @@ class Bridge {
         Write(new {focused=ok,foreground=GetForegroundWindow().ToInt64().ToString()});
         return;
       }
+      if(args[0]=="follow") {RecordAll=true;Follow=true;Record();return;}
       if(args[0]=="record-all") {
         if(args.Length>=5){HasDisplayBounds=true;DisplayX=int.Parse(args[1]);DisplayY=int.Parse(args[2]);DisplayW=int.Parse(args[3]);DisplayH=int.Parse(args[4]);}
         RecordAll=true;Record();return;

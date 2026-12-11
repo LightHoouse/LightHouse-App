@@ -2,7 +2,10 @@
 // of the tutorial) so a one-hour recording with hundreds of steps stays readable.
 // Loaded after panel.js and shares its helpers ($, api, act, navigate, initials).
 let mapFilter='all',selectedStep=null,selectedPart=null,stepBack='progress-map';
-const statusLabel={done:'Done',caughtUp:'Caught up',onTrack:'On track',slow:'Slow',stuck:'Stuck',idle:'Not started'};
+const staticLabels={done:'Done',caughtUp:'Caught up',onTrack:'On track',slow:'Slow',stuck:'Stuck',idle:'Not started'};
+const liveLabels={done:'Done',caughtUp:'Caught up',onTrack:'Following',slow:'Falling behind',stuck:'Needs help',idle:'Not seen yet'};
+/** During a live lesson students are measured by how far they are behind the assistant. */
+function labels(){return view()?.recording?.live?liveLabels:staticLabels;}
 const reasonLabel={start:'Start of the recording',app:'Started when you switched app',document:'Started when you opened a different file or page',pause:'Started after a pause in the recording'};
 const modeLabel={guide:'Pointed with the blue cursor',explain:'Explained in chat',clarify:'Asked the student to clarify',unanswered:'No answer saved'};
 function el(tag,className,text){const node=document.createElement(tag);if(className)node.className=className;if(text!==undefined)node.textContent=text;return node;}
@@ -10,9 +13,9 @@ function duration(ms){if(ms===null||ms===undefined)return '-';const total=Math.r
 function clock(at){return new Date(at).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'});}
 function view(){return classroom?.classroom||null;}
 function studentView(memberId){return view()?.students.find(s=>s.memberId===memberId)||null;}
-function pill(status){return el('span','status-pill '+status,statusLabel[status]||status);}
+function pill(status){return el('span','status-pill '+status,labels()[status]||status);}
 function card(title,subtitle){const box=el('section','dash-card');if(title){const head=el('div','dash-card-head');head.append(el('h3','',title));if(subtitle)head.append(el('small','muted',subtitle));box.append(head);}return box;}
-function bar(parts,total){const wrap=el('div','stack-bar');for(const [kind,value] of parts){if(!value)continue;const piece=el('span','seg '+kind);piece.style.flexGrow=String(value);piece.title=`${statusLabel[kind]||kind}: ${value}`;wrap.append(piece);}if(!total)wrap.append(el('span','seg empty'));return wrap;}
+function bar(parts,total){const wrap=el('div','stack-bar');for(const [kind,value] of parts){if(!value)continue;const piece=el('span','seg '+kind);piece.style.flexGrow=String(value);piece.title=`${labels()[kind]||kind}: ${value}`;wrap.append(piece);}if(!total)wrap.append(el('span','seg empty'));return wrap;}
 function partAt(index){const v=view();if(!v)return null;return v.parts.find(p=>index>=p.start&&index<=p.end)||null;}
 function partLabel(p){return `Part ${p.index+1} · ${p.name}`;}
 /** "Part 3 · Login button · step 4 of 18" for a planned step index. */
@@ -62,7 +65,7 @@ function partsCard(v,title='Students per part'){
   const row=el('button','part-row'+(v.bottleneck?.part===p.index?' hot':''));row.type='button';row.onclick=()=>openPart(p.index);
   const name=el('span','part-name');name.append(el('b','',String(p.index+1)),el('span','',p.name));if(p.live)name.append(el('span','live-tag','LIVE'));
   const track=el('span','part-track');const stack=el('span','part-stack');stack.style.width=(p.here/peak*100)+'%';
-  for(const [kind,n] of [['stuck',p.stuck],['slow',p.slow],['onTrack',p.onTrack]]){if(!n)continue;const seg=el('span','seg '+kind);seg.style.flexGrow=String(n);seg.title=`${statusLabel[kind]}: ${n}`;stack.append(seg);}
+  for(const [kind,n] of [['stuck',p.stuck],['slow',p.slow],['onTrack',p.onTrack]]){if(!n)continue;const seg=el('span','seg '+kind);seg.style.flexGrow=String(n);seg.title=`${labels()[kind]}: ${n}`;stack.append(seg);}
   track.append(stack);
   const meta=el('span','part-meta');meta.append(el('strong','',p.here?String(p.here):'–'),el('small','muted',`${p.steps} steps`));
   row.append(name,track,meta);c.append(row);
@@ -94,7 +97,7 @@ function renderClassroom(){
  const kpis=el('div','kpi-grid');
  const kpi=(label,value,sub,kind,onClick)=>{const box=el(onClick?'button':'div','kpi '+(kind||''));box.append(el('small','',label),el('strong','',value),el('small','muted',sub));if(onClick){box.type='button';box.onclick=onClick;}kpis.append(box);};
  kpi('Average progress',Math.round(s.averageProgress*100)+'%',v.recording.live?'of the steps recorded so far':`of ${v.recording.steps} steps`);
- kpi('Stuck',String(s.stuck),`no progress for ${v.thresholds.stuckMinutes}+ min`,s.stuck?'alert':'',()=>openProgressMap('stuck'));
+ kpi(labels().stuck,String(s.stuck),v.recording.live?`${v.thresholds.stuckMinutes}+ min behind you, or stuck`:`no progress for ${v.thresholds.stuckMinutes}+ min`,s.stuck?'alert':'',()=>openProgressMap('stuck'));
  kpi(doneLabel(v),`${v.doneCount} / ${s.active}`,v.recording.live?'waiting for your next step':s.fastestDoneMs?'fastest '+duration(s.fastestDoneMs):'nobody finished yet','',()=>openProgressMap('done'));
  kpi('Questions',String(s.recentQuestions),'in the last 10 min');
  root.append(kpis);
@@ -103,7 +106,7 @@ function renderClassroom(){
  const doneKind=v.recording.live?'caughtUp':'done';
  status.append(bar([[doneKind,v.doneCount],['onTrack',s.onTrack],['slow',s.slow],['stuck',s.stuck],['idle',s.idle]],s.active));
  const legend=el('div','legend-grid');
- for(const [kind,value] of [[doneKind,v.doneCount],['onTrack',s.onTrack],['slow',s.slow],['stuck',s.stuck]]){const row=el('span','legend-row');row.append(el('i','dot '+kind),el('span','',statusLabel[kind]),el('strong','',String(value)),el('small','muted',s.active?Math.round(value/s.active*100)+'%':'0%'));legend.append(row);}
+ for(const [kind,value] of [[doneKind,v.doneCount],['onTrack',s.onTrack],['slow',s.slow],['stuck',s.stuck]]){const row=el('span','legend-row');row.append(el('i','dot '+kind),el('span','',labels()[kind]),el('strong','',String(value)),el('small','muted',s.active?Math.round(value/s.active*100)+'%':'0%'));legend.append(row);}
  status.append(legend);root.append(status);
 
  const per=partsCard(v);
@@ -116,8 +119,8 @@ function renderClassroom(){
  root.append(per);
 
  const needs=v.students.filter(st=>!st.left&&st.status==='stuck');
- const help=card('Needs help now','longest without progress first');
- if(!needs.length)help.append(el('p','muted',`Nobody is stuck. A student is flagged after ${v.thresholds.stuckMinutes} min without progress, when the guide cannot find the button on their screen, or when they ask you to come.`));
+ const help=card('Needs help now',v.recording.live?'furthest behind first':'longest without progress first');
+ if(!needs.length)help.append(el('p','muted',v.recording.live?`Everyone is keeping up. A student is flagged when they are ${v.thresholds.stuckMinutes} min or more behind you, when the guide cannot find the button on their screen, or when they ask you to come.`:`Nobody is stuck. A student is flagged after ${v.thresholds.stuckMinutes} min without progress, when the guide cannot find the button on their screen, or when they ask you to come.`));
  for(const st of needs.slice(0,8))help.append(studentRow(st));
  const mapLink=el('button','text-button','Progress map →');mapLink.type='button';mapLink.onclick=()=>openProgressMap('all');help.append(mapLink);
  root.append(help);
@@ -170,7 +173,7 @@ function renderProgressMap(){
  if(!v||!v.recording){root.append(el('p','empty-state','No tutorial progress yet.'));return;}
  const active=v.students.filter(s=>!s.left),doneKey=v.recording.live?'caughtUp':'done';
  const counts={all:active.length,stuck:active.filter(s=>s.status==='stuck').length,slow:active.filter(s=>s.status==='slow').length,done:active.filter(s=>s.status==='done'||s.status==='caughtUp').length};
- const tabs=$('map-tabs');tabs.replaceChildren(...['all','stuck','slow','done'].map(key=>{const b=el('button','map-tab',`${key==='all'?'All':key==='done'?doneLabel(v):statusLabel[key]} ${counts[key]}`);b.type='button';b.setAttribute('aria-selected',String(mapFilter===key));b.onclick=()=>{mapFilter=key;renderProgressMap();};return b;}));
+ const tabs=$('map-tabs');tabs.replaceChildren(...['all','stuck','slow','done'].map(key=>{const b=el('button','map-tab',`${key==='all'?'All':key==='done'?doneLabel(v):labels()[key]} ${counts[key]}`);b.type='button';b.setAttribute('aria-selected',String(mapFilter===key));b.onclick=()=>{mapFilter=key;renderProgressMap();};return b;}));
 
  const legendParts=card('Parts',`${v.parts.length} parts · tap one for its steps`);
  const list=el('div','part-legend');
@@ -181,8 +184,8 @@ function renderProgressMap(){
  const head=el('div','map-row map-head');head.append(el('span','map-name','Part'));
  const cells=el('span','map-cells');
  v.parts.forEach(p=>{const b=el('button','map-col'+(v.bottleneck?.part===p.index?' highlight':''));b.type='button';b.title=`${partLabel(p)} · ${p.steps} steps`;b.append(el('small','',String(p.index+1)));b.onclick=()=>openPart(p.index);cells.append(b);});
- head.append(cells,el('span','map-time','Time'));grid.append(head);
- const groups=[['stuck','Stuck'],['slow','Slow'],['onTrack','On track'],[doneKey,doneLabel(v)],['idle','Not started']];
+ head.append(cells,el('span','map-time',v.recording.live?'Behind':'Time'));grid.append(head);
+ const groups=[['stuck',labels().stuck],['slow',labels().slow],['onTrack',labels().onTrack],[doneKey,doneLabel(v)],['idle',labels().idle]];
  for(const [status,label] of groups){
   const filterKey=status==='caughtUp'?'done':status;
   if(mapFilter!=='all'&&mapFilter!==filterKey)continue;
@@ -192,7 +195,7 @@ function renderProgressMap(){
    const row=el('button','map-row');row.type='button';row.onclick=()=>openStudent(st.memberId);
    const cellsRow=el('span','map-cells');
    st.partCells.forEach((c,i)=>{const cell=el('i','pcell '+c.state);cell.title=`${partLabel(v.parts[i])}: ${Math.round(c.fraction*100)}% done`;const fill=el('b');fill.style.width=Math.round(c.fraction*100)+'%';cell.append(fill);cellsRow.append(cell);});
-   const time=st.status==='done'||st.status==='caughtUp'?duration(st.stepTimes.reduce((a,b)=>a+(b||0),0)):duration(st.sinceMs);
+   const time=st.status==='done'||st.status==='caughtUp'?'✓':st.status==='idle'?'–':v.recording.live?(st.behindSteps?`${st.behindSteps} step${st.behindSteps===1?'':'s'}`:'with you'):duration(st.sinceMs);
    row.append(el('span','map-name',st.name),cellsRow,el('span','map-time '+status,time));
    grid.append(row);
   }
@@ -200,7 +203,8 @@ function renderProgressMap(){
  const foot=el('div','map-row map-foot');foot.append(el('span','map-name','Students here'));const footCells=el('span','map-cells');v.parts.forEach(p=>footCells.append(el('small','map-count',String(p.here))));foot.append(footCells,el('span','map-time',`${counts.done} ${doneLabel(v).toLowerCase()}`));grid.append(foot);
  root.append(grid);
  const legend=card('Legend');const keys=el('div','legend-grid');
- for(const [cls,text] of [['done','Part complete'],['todo','Not started'],['onTrack','In this part, on track'],['slow',`Slow (${duration(v.thresholds.slowMs)}+ on one step)`],['stuck',`Stuck (${duration(v.thresholds.stuckMs)}+ on one step)`]]){const row=el('span','legend-row');const cell=el('i','pcell '+cls);const fill=el('b');fill.style.width=cls==='done'?'100%':cls==='todo'?'0%':'50%';cell.append(fill);row.append(cell,el('span','',text));keys.append(row);}
+ const liveKeys=[['done','Part complete'],['todo','Not reached yet'],['onTrack','In this part, keeping up'],['slow',`Falling behind (${duration(v.thresholds.slowMs)}+ behind you)`],['stuck',`Needs help (${duration(v.thresholds.stuckMs)}+ behind, or stuck)`]];
+ for(const [cls,text] of v.recording.live?liveKeys:[['done','Part complete'],['todo','Not started'],['onTrack','In this part, on track'],['slow',`Slow (${duration(v.thresholds.slowMs)}+ on one step)`],['stuck',`Stuck (${duration(v.thresholds.stuckMs)}+ on one step)`]]){const row=el('span','legend-row');const cell=el('i','pcell '+cls);const fill=el('b');fill.style.width=cls==='done'?'100%':cls==='todo'?'0%':'50%';cell.append(fill);row.append(cell,el('span','',text));keys.append(row);}
  legend.append(keys);root.append(legend);
 }
 
@@ -305,9 +309,12 @@ function renderStudentInsights(memberId){
  if(st.status==='stuck'||st.status==='slow'){
   const banner=el('div','stuck-banner '+st.status);
   const step=v.steps[st.current];
-  banner.append(el('span','eyebrow',st.status==='stuck'?'NEEDS HELP':'SLOWER THAN USUAL'),el('strong','',duration(st.sinceMs)+' on '+stepName(st.current,false)),el('p','',step?`${step.label}. ${step.instruction}`:''));
+  const title=v.recording.live?`${duration(st.behindMs)} behind you · ${st.behindSteps} step${st.behindSteps===1?'':'s'} to catch up`:duration(st.sinceMs)+' on '+stepName(st.current,false);
+  banner.append(el('span','eyebrow',st.status==='stuck'?'NEEDS HELP':v.recording.live?'FALLING BEHIND':'SLOWER THAN USUAL'),el('strong','',title),el('p','',step?`Next for them: ${stepName(st.current,false)}. ${step.instruction||step.label}`:''));
   if(st.reasons.length){const list=el('ul','why-list');list.append(el('li','why-title','Why Lighthouse flagged this'));for(const r of st.reasons)list.append(el('li','why '+r.kind,r.text));banner.append(list);}
   root.append(banner);
+ }else if(st.status==='idle'&&v.recording.live){
+  const banner=el('div','stuck-banner slow');banner.append(el('span','eyebrow','NOT SEEN YET'),el('strong','','No clicks from this student match the lesson yet'),el('p','','They may not have opened the app you are teaching, or Lighthouse is not running on their PC.'));root.append(banner);
  }else if(st.status==='caughtUp'){
   const banner=el('div','stuck-banner ok');banner.append(el('span','eyebrow','CAUGHT UP'),el('strong','','Finished every step you recorded so far'),el('p','','They are waiting for your next step. This does not count as stuck.'));root.append(banner);
  }

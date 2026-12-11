@@ -91,3 +91,8 @@ main{padding-bottom:6px;scroll-padding-bottom:6px}
 .person{padding:4px 6px}
 
 .axis{font-size:9.5px;color:#7d8597;margin-top:-3px}
+
+.pace{display:flex;flex-direction:column;gap:1px;padding:6px 9px;border-radius:9px;background:#13241b}
+.pace b{font-size:12px;color:#7ee0ad}.pace small{font-size:10.5px;color:#a7b5ad}
+.pace.warn{background:#2a2412}.pace.warn b{color:#f0c35a}.pace.far{background:#2c1614}.pace.far b{color:#ff8a80}
+.privacy{font-size:9.5px}

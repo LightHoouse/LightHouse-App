@@ -75,6 +75,24 @@ test('native watcher requires two nearby clicks on the target',async()=>{
   await expect.poll(()=>captured.filter(row=>row.kind==='step').map(row=>row.step.event)).toEqual(['click','click','doubleClick']);
  }finally{child.kill();recorder.kill();target.child.kill();}
 });
+test('native follow mode reports the control a student used, without screen content',async()=>{
+ const target=await fixture('Follow fixture');
+ const child=spawn(nativeBridge(),['follow'],{windowsHide:true,stdio:['pipe','pipe','inherit']});
+ const rows=[];
+ createInterface({input:child.stdout}).on('line',line=>rows.push(JSON.parse(line.replace(/^\uFEFF/,''))));
+ try{
+  await new Promise(resolve=>setTimeout(resolve,800));
+  drive('click',target.handle,'saveButton');
+  // Other input on the PC is reported too; pick the click on the fixture button.
+  const fixtureStep=()=>rows.find(row=>row.kind==='step'&&row.step.event==='click'&&row.step.target?.automationId==='saveButton')?.step;
+  await expect.poll(()=>Boolean(fixtureStep()),{timeout:10000}).toBe(true);
+  const step=fixtureStep();
+  expect(step.event).toBe('click');
+  expect(step.target.automationId).toBe('saveButton');
+  expect(step.capture).toBeUndefined();
+  expect(rows.some(row=>row.kind==='enrichment')).toBe(false);
+ }finally{child.kill();target.child.kill();}
+});
 test('cursor-first session: full recording, role isolation, Alt+L context, live target and close',async()=>{
  test.setTimeout(180000);
  const owner=await launch(),student=await launch();let target,other,copy;

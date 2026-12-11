@@ -82,8 +82,13 @@ const studentTabs={
    row.append(el('b','big',pt?`Part ${pt.index} of ${pt.total}${st.step.live?'+':''}`:`Step ${st.step.current} of ${st.step.total}`),el('small','dim',st.caughtUp?'Caught up with your assistant':st.helpRequested?'Assistant is coming':st.guiding?'Follow the blue cursor':'Waiting for you'));
    const strip=el('div','strip');const count=pt?pt.steps:st.step.total,at=pt?pt.step:st.step.current;for(let i=0;i<count;i++)strip.append(el('i',i<at-1?'done':i===at-1?'now':''));
    if(pt)main.append(el('small','dim',`${pt.name} · step ${pt.step} of ${pt.steps}`));
+   const f=st.follow;
+   if(f&&f.live&&f.done>=0){const pace=el('div','pace '+(f.behind===0?'ok':f.behindMs>=180000?'far':f.behindMs>=120000?'warn':'ok'));pace.append(el('b','',f.behind===0?'You are keeping up with your assistant':`${f.behind} step${f.behind===1?'':'s'} behind your assistant`),el('small','',f.behind===0?'Lighthouse will tell you when the next step is ready.':`About ${Math.max(1,Math.round(f.behindMs/60000))} min behind. Press ${data.keys.ask} and ask what to do next.`));main.append(pace);}
    main.append(row,strip,el('p','note',st.instruction||'Press Next step to continue, or ask a question if you are unsure.'));
-  }else main.append(el('p','empty',`Press ${data.keys.ask} in any app and ask how to do the next step. The blue cursor shows you where to click.`));
+  }else if(st.follow?.live){
+   const pace=el('div','pace warn');pace.append(el('b','',`Your assistant is in ${st.follow.assistantApp||'the lesson app'}, Part ${st.follow.assistantPart}`),el('small','',`Open it and follow along. Lighthouse shows here how far you are. If you fall behind, press ${data.keys.ask} and ask.`));main.append(pace);
+  }else main.append(el('p','empty',st.following?`Follow your assistant as usual. If you fall behind, press ${data.keys.ask} and ask; the blue cursor shows you where to click.`:`Press ${data.keys.ask} in any app and ask how to do the next step. The blue cursor shows you where to click.`));
+  if(st.following)main.append(el('small','dim privacy','Lighthouse matches your clicks to the lesson on this PC and only shares how far you are.'));
   actions.append(action('Ask','ask','primary',data.keys.ask));
   if(st.step)actions.append(action('Next step','next','',data.keys.next));
   actions.append(action(st.helpRequested?'Cancel request':'Ask assistant to come','help',st.helpRequested?'warn':'',data.keys.help));
@@ -112,8 +117,8 @@ function renderCollapsed(){
   return;
  }
  const st=data.student;
- if(st.helpRequested)dot.classList.add('warn');else if(st.guiding)dot.classList.add('ok');
- text.textContent=st.helpRequested?'Assistant is coming':st.caughtUp?'Caught up':st.step?.part?`Part ${st.step.part.index} · step ${st.step.part.step}/${st.step.part.steps}`:st.step?`Step ${st.step.current} of ${st.step.total}`:data.group.name;
+ if(st.helpRequested)dot.classList.add('warn');else if(st.follow?.live&&st.follow.behindMs>=180000)dot.classList.add('alert');else if(st.follow?.live&&st.follow.behindMs>=120000)dot.classList.add('warn');else if(st.guiding||st.follow?.live)dot.classList.add('ok');
+ text.textContent=st.helpRequested?'Assistant is coming':st.caughtUp||(st.follow?.live&&st.follow.behind===0)?'Keeping up':st.follow?.live&&st.follow.behind>0?`${st.follow.behind} steps behind`:st.step?.part?`Part ${st.step.part.index} · step ${st.step.part.step}/${st.step.part.steps}`:st.step?`Step ${st.step.current} of ${st.step.total}`:data.group.name;
  if(!st.askEnabled)right.textContent='paused';
  else if(st.prompt&&st.prompt.limit!==null)right.textContent=`${Math.max(0,st.prompt.limit-st.prompt.used)} left`;
 }

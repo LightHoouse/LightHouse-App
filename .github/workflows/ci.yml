@@ -22,7 +22,7 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm run build
-      - run: node --test chat-placement.test.mjs classroom.test.mjs guide-geometry.test.mjs recovery.test.mjs target-match.test.mjs
+      - run: node --test chat-placement.test.mjs classroom.test.mjs follow.test.mjs guide-geometry.test.mjs recovery.test.mjs target-match.test.mjs
 
   package:
     needs: verify
@@ -41,7 +41,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: LightHoouse/LightHosue-Backend
-          ref: 610efa55a6ac9ea60d07e827009674eba2efd517
+          ref: 7674375e6cfea0b479cccb68bac1dd1e38a467b5
           path: backend-test
       - name: Prepare isolated backend for desktop E2E
         run: |

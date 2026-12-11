@@ -134,3 +134,8 @@ body.maximized .dashboard .kpi-grid{grid-template-columns:repeat(4,1fr)}
 .bottleneck strong{font-size:12px;color:#7a2e26}
 
 .pstep-split.placeholder{visibility:hidden}
+
+.why.idle{color:#6b7280}
+
+.map-row{grid-template-columns:104px 1fr 64px}
+.map-time{white-space:nowrap}
