@@ -23,23 +23,25 @@ function quotaBar(prompt,askEnabled){
 const assistantTabs={
  recording:{label:'Recording',show:()=>Boolean(data.recording?.active),render(main,actions){
   const r=data.recording,row=el('div','row');row.append(el('b','big',r.paused?'Paused':clockTime(r.elapsedMs+(Date.now()-receivedAt))),el('small','dim',`${r.captured} actions captured`));
-  main.append(row,el('p','note',r.paused?'Resume when you are ready to continue the demonstration.':'Every click, drag and shortcut in the app you demonstrate becomes a tutorial step for students.'));
-  actions.append(action(r.paused?'Resume':'Pause','record-toggle','primary',data.keys.record),action('Stop and save','record-stop','',data.keys.stop));
+  main.append(row);
+  if(r.part)main.append(el('p','note',r.partPending?'A new part starts at your next action.':`Recording ${r.part}. Press New part when you move on to a new topic.`));
+  else main.append(el('p','note','Every click, drag and shortcut you make becomes a tutorial step for students.'));
+  actions.append(action(r.paused?'Resume':'Pause','record-toggle','primary',data.keys.record),action(r.partPending?'Next action':'New part','new-part','',data.keys.part),action('Stop','record-stop','',data.keys.stop));
  }},
  class:{label:'Class',show:()=>true,render(main,actions){
   const c=data.class;
   if(!c||!c.recordingName){main.append(el('p','empty','Record a demonstration to start tracking class progress.'));actions.append(action('Manage class','dashboard','primary',data.keys.dashboard));return;}
   const s=c.summary,k=el('div','kpis');
-  for(const [kind,label,value] of [['stuck','Stuck',s.stuck],['slow','Slow',s.slow],['onTrack','On track',s.onTrack],['done','Done',`${s.done}/${s.active}`]]){const box=el('div','kpi '+kind);box.append(el('b','',String(value)),el('small','',label));k.append(box);}
+  for(const [kind,label,value] of [['stuck','Stuck',s.stuck],['slow','Slow',s.slow],['onTrack','On track',s.onTrack],['done',c.live?'Caught up':'Done',`${c.doneCount}/${s.active}`]]){const box=el('div','kpi '+kind);box.append(el('b','',String(value)),el('small','',label));k.append(box);}
   main.append(k);
-  const peak=Math.max(1,c.doneCount,...c.perStep.map(p=>p.stuck+p.slow+p.onTrack));
+  const peak=Math.max(1,c.doneCount,...c.parts.map(p=>p.here));
   const steps=el('div','steps');
   const column=(label,parts,hot,name)=>{const col=el('div','step'+(hot?' hot':''));const stack=el('div','stack');const total=parts.reduce((sum,[,n])=>sum+n,0);stack.style.height=Math.max(6,total/peak*100)+'%';for(const [kind,n] of parts){if(!n)continue;const seg=el('span','seg-'+kind);seg.style.flexGrow=String(n);stack.append(seg);}col.title=(name?`Step ${label}: ${name}`:label)+` · ${total} students`;col.append(el('em','',total?String(total):''),stack,el('small','',label));steps.append(col);};
-  c.perStep.forEach(p=>column(String(p.index+1),[['stuck',p.stuck],['slow',p.slow],['onTrack',p.onTrack]],c.bottleneck?.index===p.index,c.stepLabels?.[p.index]));
-  column('Done',[['done',c.doneCount]],false);
-  main.append(steps,el('small','axis','Students on each step of the tutorial (1, 2, 3 …). Hover a bar for the step name.'));
+  c.parts.forEach(p=>column(String(p.index+1),[['stuck',p.stuck],['slow',p.slow],['onTrack',p.onTrack]],c.bottleneck?.part===p.index,p.name+(p.live?' (live)':'')));
+  column(c.live?'Caught up':'Done',[['done',c.doneCount]],false);
+  main.append(steps,el('small','axis',`Students in each part of the lesson (${c.parts.length} parts). Hover a bar for its name.`));
   const note=el('p','note');
-  if(c.bottleneck){note.append(el('b','hot',`Step ${c.bottleneck.index+1} is the bottleneck`),document.createTextNode(` · ${c.bottleneck.label} · ${c.bottleneck.stuck} stuck`));}
+  if(c.bottleneck){note.append(el('b','hot',`Part ${c.bottleneck.part+1} · ${c.bottleneck.partName}`),document.createTextNode(` · step ${c.bottleneck.stepInPart} of ${c.bottleneck.partSteps}: ${c.bottleneck.label} · ${c.bottleneck.stuck} stuck`));}
   else note.textContent=`Average progress ${Math.round(s.averageProgress*100)}%. Students are flagged as stuck after ${c.stuckMinutes} min on one step.`;
   main.append(note);
   actions.append(action('Manage class','dashboard','primary',data.keys.dashboard),action('Progress map','progress-map','',data.keys.map));
@@ -50,7 +52,7 @@ const assistantTabs={
   else{
    const list=el('div','people');
    for(const p of people){const row=el('button','person');row.type='button';row.onclick=()=>void api.islandAction({command:'student',memberId:p.memberId});
-    const info=el('span','who');info.append(el('span','name',p.name),el('span','where',`Step ${p.step} · ${p.stepLabel}`),el('span','reason',p.reason));
+    const info=el('span','who');info.append(el('span','name',p.name),el('span','where',p.partName?`Part ${p.part} · ${p.partName} · step ${p.stepInPart} of ${p.partSteps}`:`Step ${p.step} · ${p.stepLabel}`),el('span','reason',p.reason));
     row.append(el('span','avatar',initials(p.name)),info);if(p.help)row.append(el('span','flag','WANTS YOU'));row.append(el('span','since',since(p.sinceMs)));list.append(row);}
    main.append(list);
   }
@@ -59,7 +61,7 @@ const assistantTabs={
  questions:{label:'Questions',show:()=>Boolean(data.class?.recordingName),render(main,actions){
   const qs=data.class.questions;
   if(!qs.length)main.append(el('p','empty','No questions yet. Questions appear here with the step and app the student was on.'));
-  for(const q of qs){const row=el('div','qrow');const head=el('div','qhead');head.append(el('b','',q.name),el('span','chip',q.step?`on Step ${q.step}`:'before a step'),...(q.app?[el('span','chip',q.app)]:[]),el('span','dim',ago(q.at)));row.append(head,el('p','qtext',q.text));main.append(row);}
+  for(const q of qs){const row=el('div','qrow');const head=el('div','qhead');head.append(el('b','',q.name),el('span','chip',q.part?`Part ${q.part} · step ${q.stepInPart}`:q.step?`step ${q.step}`:'before starting'),...(q.app?[el('span','chip',q.app)]:[]),el('span','dim',ago(q.at)));row.append(head,el('p','qtext',q.text));main.append(row);}
   actions.append(action('All questions','dashboard','primary',data.keys.dashboard));
  }},
  limits:{label:'Limits',show:()=>Boolean(data.class?.limits),render(main,actions){
@@ -77,8 +79,10 @@ const studentTabs={
  now:{label:'My step',show:()=>true,render(main,actions){
   const st=data.student;
   if(st.step){
-   const row=el('div','row');row.append(el('b','big',`Step ${st.step.current} of ${st.step.total}`),el('small','dim',st.helpRequested?'Assistant is coming':st.guiding?'Follow the blue cursor':'Waiting for you'));
-   const strip=el('div','strip');for(let i=0;i<st.step.total;i++)strip.append(el('i',i<st.step.current-1?'done':i===st.step.current-1?'now':''));
+   const pt=st.step.part,row=el('div','row');
+   row.append(el('b','big',pt?`Part ${pt.index} of ${pt.total}${st.step.live?'+':''}`:`Step ${st.step.current} of ${st.step.total}`),el('small','dim',st.caughtUp?'Caught up with your assistant':st.helpRequested?'Assistant is coming':st.guiding?'Follow the blue cursor':'Waiting for you'));
+   const strip=el('div','strip');const count=pt?pt.steps:st.step.total,at=pt?pt.step:st.step.current;for(let i=0;i<count;i++)strip.append(el('i',i<at-1?'done':i===at-1?'now':''));
+   if(pt)main.append(el('small','dim',`${pt.name} · step ${pt.step} of ${pt.steps}`));
    main.append(row,strip,el('p','note',st.instruction||'Press Next step to continue, or ask a question if you are unsure.'));
   }else main.append(el('p','empty',`Press ${data.keys.ask} in any app and ask how to do the next step. The blue cursor shows you where to click.`));
   actions.append(action('Ask','ask','primary',data.keys.ask));
@@ -104,13 +108,13 @@ function renderCollapsed(){
   if(!c||!c.recordingName){dot.classList.add('idle');text.textContent=data.group.name;return;}
   dot.classList.add(c.summary.stuck?'alert':c.summary.slow?'warn':'ok');
   text.textContent=c.summary.stuck?`${c.summary.stuck} stuck · ${c.summary.done}/${c.summary.active} done`:`${c.summary.done}/${c.summary.active} done`;
-  const peak=Math.max(1,...c.perStep.map(p=>p.stuck+p.slow+p.onTrack));
-  for(const p of c.perStep.slice(0,12)){const bar=el('i');const total=p.stuck+p.slow+p.onTrack;bar.style.height=Math.max(2,total/peak*14)+'px';if(p.stuck)bar.style.background='#ff5a4e';else if(p.slow)bar.style.background='#e8b43a';right.append(bar);}
+  const peak=Math.max(1,...c.parts.map(p=>p.here));
+  for(const p of c.parts.slice(-12)){const bar=el('i');const total=p.here;bar.style.height=Math.max(2,total/peak*14)+'px';if(p.stuck)bar.style.background='#ff5a4e';else if(p.slow)bar.style.background='#e8b43a';right.append(bar);}
   return;
  }
  const st=data.student;
  if(st.helpRequested)dot.classList.add('warn');else if(st.guiding)dot.classList.add('ok');
- text.textContent=st.helpRequested?'Assistant is coming':st.step?`Step ${st.step.current} of ${st.step.total}`:data.group.name;
+ text.textContent=st.helpRequested?'Assistant is coming':st.caughtUp?'Caught up':st.step?.part?`Part ${st.step.part.index} · step ${st.step.part.step}/${st.step.part.steps}`:st.step?`Step ${st.step.current} of ${st.step.total}`:data.group.name;
  if(!st.askEnabled)right.textContent='paused';
  else if(st.prompt&&st.prompt.limit!==null)right.textContent=`${Math.max(0,st.prompt.limit-st.prompt.used)} left`;
 }

@@ -21,11 +21,17 @@ api.onState(s=>{
 act(async()=>{state(await api.state());await refresh();});
 setInterval(()=>{if(!document.hidden&&!busy)refresh().catch(()=>{});},5000);
 
-function navigate(value){page=value;for(const id of ['welcome','room','management','member-detail','progress-map','step-detail','shortcuts-page','import-page','settings-page','recordings-page'])$(id).hidden=true;if(value==='home'){if(current)state(current);}else $(value).hidden=false;}
+function navigate(value){page=value;for(const id of ['welcome','room','management','member-detail','progress-map','part-detail','step-detail','shortcuts-page','import-page','settings-page','recordings-page'])$(id).hidden=true;if(value==='home'){if(current)state(current);}else $(value).hidden=false;}
 function initials(name){return name.trim().split(/\s+/).slice(0,2).map(s=>s[0]).join('').toUpperCase();}
 function renderMember(member){selectedMember=member;const field=$('student-limit');field.value=member.promptLimitOverride??'';renderMemberProgress(member);if(typeof renderStudentInsights==='function')renderStudentInsights(member.memberId);const rich=Boolean(classroom?.classroom?.recording);for(const id of ['detail-progress','detail-sampled-at','legacy-question-head','management-questions'])$(id).hidden=rich;const questions=classroom.questions.filter(q=>q.memberId===member.memberId);$('detail-avatar').textContent=initials(member.name);$('detail-name').textContent=member.name;$('detail-ip').textContent='Local IP '+(member.device?.localIps?.join(', ')||'not available yet');$('detail-count').textContent=questions.length+(questions.length===1?' question':' questions');$('management-questions').replaceChildren(...questions.map(q=>{const card=document.createElement('button');card.type='button';card.className='question-item';const time=document.createElement('time');time.textContent=new Date(q.at).toLocaleString('en-US',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});const text=document.createElement('p');text.textContent=q.question;const hint=document.createElement('small');hint.textContent=q.answer?'View answer':'Answer not saved yet';const answer=document.createElement('p');answer.className='question-answer';answer.hidden=true;answer.textContent=q.answer||'Detailed answer is not available for this question yet.';card.append(time,text,hint,answer);card.onclick=()=>{answer.hidden=!answer.hidden;card.classList.toggle('expanded',!answer.hidden);};return card;}));if(!questions.length){const empty=document.createElement('p');empty.className='empty-state';empty.textContent='No questions from this student yet.';$('management-questions').append(empty);}navigate('member-detail');}
 const blockers={app:'App needs attention',page:'Page needs attention',target:'Target unavailable',lost:'Target changed'};
 function studentProgress(member){
+ const rich=typeof studentView==='function'&&view()?.recording?studentView(member.memberId):null;
+ if(rich&&!member.left){
+  const where=rich.current>=0&&rich.current<view().steps.length?stepName(rich.current):'';
+  const state=rich.status==='stuck'?(rich.reasons[0]?.text||'Stuck'):rich.status==='caughtUp'?'Caught up with the assistant':rich.status==='done'?'Finished':rich.status==='idle'?'Not started yet':statusLabel[rich.status];
+  return [state,where].filter(Boolean).join(' \u00b7 ');
+ }
  const progress=member.guideProgress;
  if(member.left)return 'Left the group';
  if(!progress)return 'No tutorial activity yet';
@@ -50,6 +56,8 @@ async function management(){
  $('management-status').textContent=(classroom.offline?'Offline - local cache':'Synced')+' / '+new Date(classroom.savedAt).toLocaleTimeString('en-US',{hour:'2-digit',minute:'2-digit'});
  const groupLimit=$('group-prompt-limit');
  if(!groupLimit.dataset.edited)groupLimit.value=classroom.group?.promptLimit??'';
+ const gapField=$('part-gap');
+ if(!gapField.dataset.edited)gapField.value=classroom.classroom?.thresholds?.partGapSeconds??60;
  const stuckField=$('stuck-minutes');
  if(!stuckField.dataset.edited)stuckField.value=classroom.classroom?.thresholds?.stuckMinutes??classroom.group?.stuckMinutes??'';
  const members=classroom.members.filter(m=>m.role==='student');
@@ -72,11 +80,20 @@ async function management(){
   const latest=members.find(member=>member.memberId===selectedMember.memberId);
   if(latest){selectedMember=latest;renderMemberProgress(latest);renderStudentInsights(latest.memberId);}
  }
- renderClassroom();if(page==='progress-map')renderProgressMap();if(page==='step-detail')renderStep();
+ renderClassroom();if(page==='progress-map')renderProgressMap();if(page==='part-detail')renderPart();if(page==='step-detail')renderStep();
  const currentState=await api.state();
  $('session-summary').hidden=!currentState.lastExport;
  $('session-summary-text').textContent=currentState.uploaded+' actions / encrypted local archive';
 }
+$('part-gap').oninput=()=>{$('part-gap').dataset.edited='true';};
+$('part-gap-form').onsubmit=event=>{
+ event.preventDefault();
+ void act(async()=>{
+  await api.settings({partGapSeconds:Number($('part-gap').value)});
+  delete $('part-gap').dataset.edited;
+  await management();
+ });
+};
 $('stuck-minutes').oninput=()=>{$('stuck-minutes').dataset.edited='true';};
 $('stuck-form').onsubmit=event=>{
  event.preventDefault();
@@ -106,7 +123,7 @@ $('student-limit-form').onsubmit=event=>{
 $('member-back').onclick=()=>navigate('management');
 $('manage-nav').onclick=()=>act(async()=>{navigate('management');await management();});$('recordings-nav').onclick=()=>act(showRecordings);$('settings-nav').onclick=()=>act(openSettings);$('manage-back').onclick=()=>navigate('home');$('refresh-management').onclick=()=>act(management);$('recordings-back').onclick=()=>navigate('home');$('recordings-open-folder').onclick=()=>act(()=>api.openRecordings());$('open-recordings').onclick=()=>act(()=>api.openRecordings());$('import-recording').onclick=()=>act(showRecordings);$('recordings-import').onclick=()=>act(async()=>{previewBack='recordings-page';await api.chooseImport();});
 $('shortcuts-nav').onclick=()=>act(async()=>{navigate('shortcuts-page');const rows=await api.shortcuts();$('shortcut-list').replaceChildren(...rows.map(s=>{const row=document.createElement('div');row.className='shortcut-row';const label=document.createElement('span');label.textContent=s.label+(s.available===false?' (in use by another app)':'');const key=document.createElement('kbd');key.textContent=s.key;row.append(label,key);return row;}));});$('shortcuts-back').onclick=()=>navigate('home');
-setInterval(()=>{if(['management','member-detail','progress-map','step-detail'].includes(page)&&!document.hidden&&!busy)management().catch(()=>{});},10000);
+setInterval(()=>{if(['management','member-detail','progress-map','part-detail','step-detail'].includes(page)&&!document.hidden&&!busy)management().catch(()=>{});},10000);
 
 api.onShortcuts(()=>$('shortcuts-nav').click());
 

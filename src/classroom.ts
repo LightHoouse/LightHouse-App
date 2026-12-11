@@ -1,6 +1,7 @@
 // Classroom analytics for the assistant dashboard.
 // Turns raw guide acknowledgements, questions and the normalized tutorial plan
 // into per-student progress, per-step timing and a short class timeline.
+import { buildParts, partOf, type Part, type PartMark } from './parts.js';
 
 /** Default minutes on one step before a student counts as stuck. Assistants can change it per class. */
 export const DEFAULT_STUCK_MINUTES = 3;
@@ -10,7 +11,7 @@ export function thresholdsFor(stuckMinutes?: number | null) {
   return { stuckMs, slowMs: Math.round(stuckMs * 2 / 3) };
 }
 
-export type StudentStatus = 'done' | 'onTrack' | 'slow' | 'stuck' | 'idle';
+export type StudentStatus = 'done' | 'caughtUp' | 'onTrack' | 'slow' | 'stuck' | 'idle';
 export type Cell = 'done' | 'onTrack' | 'slow' | 'stuck' | 'todo';
 
 type Ack = { memberId: string; stepId: string; at: number; resolved?: boolean; interaction?: string; blockedBy?: string };
@@ -24,11 +25,13 @@ type Student = {
 };
 export type ClassroomRaw = {
   now: number;
-  group: { promptLimit: number | null; askEnabled?: boolean; stuckMinutes?: number | null; explainedSteps?: Record<string, number> };
-  recording: { recordingId: string; name: string; status: string; createdAt: number; process?: string } | null;
+  group: { promptLimit: number | null; askEnabled?: boolean; stuckMinutes?: number | null; partGapSeconds?: number | null; explainedSteps?: Record<string, number> };
+  recording: { recordingId: string; name: string; status: string; createdAt: number; process?: string; partMarks?: Record<string, PartMark>; splitPending?: number } | null;
   students: Student[]; acks: Ack[]; questions: Question[]; announcements: { announcementId: string; text: string; at: number }[];
 };
-export type PlanStep = { stepId: string; seq: number; event: string; label: string; instruction: string; app: string };
+export type PlanStep = { stepId: string; seq: number; event: string; label: string; instruction: string; app: string; process?: string; title?: string; url?: string | null; timestamp?: number };
+export type PartCell = { state: Cell; fraction: number };
+export type PartView = Part & { steps: number; live: boolean; here: number; onTrack: number; slow: number; stuck: number; questions: number; medianMs: number | null; hardestStep: number | null };
 
 export type HistoryItem = { at: number; kind: 'stuck' | 'question' | 'entered' | 'started' | 'help' | 'helped' | 'coming'; title: string; detail?: string };
 export type StudentView = {
@@ -37,6 +40,7 @@ export type StudentView = {
   stepTimes: (number | null)[]; cells: Cell[]; questions: number; promptsUsed: number; promptLimit: number | null;
   helpRequestedAt: number | null; helpedAt: number | null; comingAt: number | null; history: HistoryItem[];
   reasons: StuckReason[]; questionsHere: number; recentQuestions: QuestionView[];
+  part: number; partCells: PartCell[]; partTimes: (number | null)[]; stepInPart: number;
 };
 export type StepView = PlanStep & {
   index: number; medianMs: number | null; onStep: number; stuck: number; slow: number; questions: number;
@@ -45,18 +49,19 @@ export type StepView = PlanStep & {
 };
 export type ClassroomView = {
   now: number;
-  recording: { recordingId: string; name: string; live: boolean; createdAt: number; steps: number } | null;
-  summary: { active: number; averageProgress: number; done: number; onTrack: number; slow: number; stuck: number; idle: number;
+  recording: { recordingId: string; name: string; live: boolean; createdAt: number; steps: number; splitPending: boolean } | null;
+  summary: { active: number; averageProgress: number; done: number; caughtUp: number; onTrack: number; slow: number; stuck: number; idle: number;
     recentQuestions: number; fastestDoneMs: number | null; usualStepMs: number | null };
-  bottleneck: { index: number; stuck: number; onStep: number; medianMs: number | null; usualMs: number | null } | null;
+  bottleneck: { index: number; part: number; stuck: number; onStep: number; medianMs: number | null; usualMs: number | null } | null;
   perStep: { index: number; onTrack: number; slow: number; stuck: number }[];
+  parts: PartView[];
   doneCount: number;
   steps: StepView[]; students: StudentView[];
   timeline: { at: number; stuck: number; done: number; questions: number }[];
   questions: QuestionView[];
   limits: { groupLimit: number | null; askEnabled: boolean; used: number; atLimit: number; nearLimit: number; unlimited: number; top: { memberId: string; name: string; used: number; limit: number | null }[] };
   announcements: { announcementId: string; text: string; at: number }[];
-  thresholds: { stuckMs: number; slowMs: number; stuckMinutes: number };
+  thresholds: { stuckMs: number; slowMs: number; stuckMinutes: number; partGapSeconds: number };
 };
 
 export function median(values: number[]): number | null {
@@ -86,6 +91,9 @@ export function buildClassroom(raw: ClassroomRaw, plan: PlanStep[], rawSteps: { 
   const { stuckMs: STUCK_MS, slowMs: SLOW_MS } = thresholdsFor(raw.group.stuckMinutes);
   const indexOf = planIndexer(plan, rawSteps);
   const total = plan.length;
+  const live = raw.recording?.status === 'recording';
+  const partGapSeconds = raw.group.partGapSeconds ?? 60;
+  const parts = buildParts(plan.map(step => ({ ...step, label: step.label })), raw.recording?.partMarks ?? {}, partGapSeconds);
   const acksByMember = new Map<string, Ack[]>();
   for (const ack of raw.acks) {
     if (!acksByMember.has(ack.memberId)) acksByMember.set(ack.memberId, []);
@@ -133,22 +141,25 @@ export function buildClassroom(raw: ClassroomRaw, plan: PlanStep[], rawSteps: { 
     if (current >= 0 && completed[current] !== null && current < total - 1) current = current + 1;
     const done = finishedLast && completedCount >= total;
     if (done) current = total;
-    const since = current >= 0 && current < total ? entered[current] ?? lastAt : null;
+    // A step cannot be started before the assistant recorded it (students who caught up wait for it).
+    const recordedAt = current >= 0 && current < total ? plan[current].timestamp ?? null : null;
+    const startedAt = current >= 0 && current < total ? entered[current] ?? lastAt : null;
+    const since = startedAt !== null && recordedAt !== null && recordedAt <= now ? Math.max(startedAt, recordedAt) : startedAt;
     const sinceMs = since !== null ? Math.max(0, now - since) : null;
     const blocked = student.guideProgress?.state === 'blocked' ? student.guideProgress.reason ?? lastBlocked : null;
     const left = Boolean(student.leftAt);
     let status: StudentStatus;
-    if (done) status = 'done';
+    if (done) status = live ? 'caughtUp' : 'done';
     else if (current < 0) status = 'idle';
     else if (blocked || student.helpRequestedAt || (sinceMs ?? 0) >= STUCK_MS) status = 'stuck';
     else if ((sinceMs ?? 0) >= SLOW_MS) status = 'slow';
     else status = 'onTrack';
-    if (left && status !== 'done') status = 'idle';
+    if (left && status !== 'done' && status !== 'caughtUp') status = 'idle';
     const blockedText: Record<string, string> = { app: 'The app from the tutorial is not open on their PC', page: 'Their browser is on a different page', target: 'Lighthouse could not find the button on their screen', lost: 'The button moved or disappeared before they clicked it' };
     const memberQuestions = questionsByMember.get(student.memberId) ?? [];
     const questionsHere = current >= 0 ? memberQuestions.filter(q => questionStep(q) === current).length : 0;
     const reasons: StuckReason[] = [];
-    if (status !== 'done' && status !== 'idle') {
+    if (status !== 'done' && status !== 'caughtUp' && status !== 'idle') {
       if ((sinceMs ?? 0) >= STUCK_MS) reasons.push({ kind: 'time', text: `No progress for ${Math.floor((sinceMs ?? 0) / 60000)} min (limit ${STUCK_MS / 60000} min)` });
       else if ((sinceMs ?? 0) >= SLOW_MS) reasons.push({ kind: 'time', text: `On this step for ${Math.floor((sinceMs ?? 0) / 60000)} min, slower than the ${Math.round(SLOW_MS / 60000)} min warning` });
       if (blocked) reasons.push({ kind: 'blocked', text: blockedText[blocked] ?? 'The guide could not continue on their screen' });
@@ -158,11 +169,25 @@ export function buildClassroom(raw: ClassroomRaw, plan: PlanStep[], rawSteps: { 
 
     const cells: Cell[] = plan.map((_, i) => {
       if (done || completed[i] !== null && i !== current) return 'done';
-      if (i === current) return status === 'idle' ? 'todo' : status === 'done' ? 'done' : status;
+      if (i === current) return status === 'idle' ? 'todo' : status === 'done' || status === 'caughtUp' ? 'done' : status;
       return i < current ? 'done' : 'todo';
     });
     completedCount = cells.filter(c => c === 'done').length;
     const stepTimes = plan.map((_, i) => entered[i] !== null && completed[i] !== null ? Math.max(0, completed[i]! - entered[i]!) : null);
+    const part = done ? parts.length - 1 : partOf(parts, current);
+    const partCells: PartCell[] = parts.map(p => {
+      const size = p.end - p.start + 1;
+      const finished = cells.slice(p.start, p.end + 1).filter(c => c === 'done').length;
+      const here = current >= p.start && current <= p.end && !done;
+      return { state: finished === size ? 'done' : here ? cells[current] : finished ? 'onTrack' : 'todo', fraction: size ? finished / size : 0 };
+    });
+    const partTimes = parts.map(p => {
+      let sum = 0, any = false;
+      for (let i = p.start; i <= p.end; i++) if (stepTimes[i] !== null) { sum += stepTimes[i]!; any = true; }
+      if (!done && current >= p.start && current <= p.end && sinceMs !== null) { sum += sinceMs; any = true; }
+      return any ? sum : null;
+    });
+    const stepInPart = part >= 0 && !done ? current - parts[part].start : -1;
 
     const questions = questionsByMember.get(student.memberId) ?? [];
     const history: HistoryItem[] = [];
@@ -188,6 +213,7 @@ export function buildClassroom(raw: ClassroomRaw, plan: PlanStep[], rawSteps: { 
       helpRequestedAt: student.helpRequestedAt ?? null, helpedAt: student.helpedAt ?? null, comingAt: student.assistantComingAt ?? null,
       history: history.slice(0, 40),
       reasons, questionsHere, recentQuestions: memberQuestions.slice().sort((a, b) => b.at - a.at).slice(0, 20).map(toQuestionView),
+      part, partCells, partTimes, stepInPart,
     };
   });
 
@@ -204,7 +230,7 @@ export function buildClassroom(raw: ClassroomRaw, plan: PlanStep[], rawSteps: { 
   const bucketEdges = [0, 1, 2, 3, 4, 5, 6].map(m => m * 60_000);
   const steps: StepView[] = plan.map((step, index) => {
     const times = students.map(s => s.stepTimes[index]).filter((v): v is number => v !== null);
-    const here = active.filter(s => s.current === index && s.status !== 'done' && s.status !== 'idle');
+    const here = active.filter(s => s.current === index && s.status !== 'done' && s.status !== 'caughtUp' && s.status !== 'idle');
     const grouped = new Map<string, { text: string; count: number }>();
     for (const q of questionsByStep.get(index) ?? []) {
       const key = normalizeQuestion(q.question);
@@ -236,11 +262,24 @@ export function buildClassroom(raw: ClassroomRaw, plan: PlanStep[], rawSteps: { 
 
   const medians = steps.map(s => s.medianMs).filter((v): v is number => v !== null);
   const usualStepMs = median(medians);
-  const ranked = steps.filter(s => s.stuck > 0 || s.onStep > 0).sort((a, b) => b.stuck - a.stuck || b.onStep - a.onStep);
-  const top = ranked[0];
-  const bottleneck = top && top.stuck > 0 ? { index: top.index, stuck: top.stuck, onStep: top.onStep, medianMs: top.medianMs, usualMs: usualStepMs } : null;
+  let bottleneck: ClassroomView['bottleneck'] = null;
+  const partViews: PartView[] = parts.map(p => {
+    const inside = steps.slice(p.start, p.end + 1);
+    const known = inside.map(s => s.medianMs).filter((v): v is number => v !== null);
+    const hardest = inside.filter(s => s.stuck > 0).sort((a, b) => b.stuck - a.stuck)[0];
+    const here = active.filter(s => s.part === p.index && s.status !== 'done' && s.status !== 'caughtUp' && s.status !== 'idle');
+    return { ...p, steps: inside.length, live: live && p.index === parts.length - 1,
+      here: here.length, onTrack: here.filter(s => s.status === 'onTrack').length, slow: here.filter(s => s.status === 'slow').length, stuck: here.filter(s => s.status === 'stuck').length,
+      questions: inside.reduce((sum, s) => sum + s.questions, 0), medianMs: known.length ? known.reduce((a, b) => a + b, 0) : null, hardestStep: hardest ? hardest.index : null };
+  });
+  // The bottleneck is the part with the most stuck students, then the hardest step inside it.
+  const worstPart = partViews.filter(p => p.stuck > 0).sort((a, b) => b.stuck - a.stuck || b.here - a.here)[0];
+  if (worstPart) {
+    const step = steps.slice(worstPart.start, worstPart.end + 1).sort((a, b) => b.stuck - a.stuck || b.onStep - a.onStep)[0];
+    bottleneck = { index: step.index, part: worstPart.index, stuck: worstPart.stuck, onStep: worstPart.here, medianMs: step.medianMs, usualMs: usualStepMs };
+  }
 
-  const doneTimes = students.filter(s => s.status === 'done').map(s => {
+  const doneTimes = students.filter(s => s.status === 'done' || s.status === 'caughtUp').map(s => {
     const t = timing.get(s.memberId)!;
     const start = t.entered.find(v => v !== null) ?? null;
     const end = t.completed[total - 1];
@@ -267,11 +306,11 @@ export function buildClassroom(raw: ClassroomRaw, plan: PlanStep[], rawSteps: { 
 
   return {
     now,
-    recording: raw.recording ? { recordingId: raw.recording.recordingId, name: raw.recording.name, live: raw.recording.status === 'recording', createdAt: raw.recording.createdAt, steps: total } : null,
+    recording: raw.recording ? { recordingId: raw.recording.recordingId, name: raw.recording.name, live, createdAt: raw.recording.createdAt, steps: total, splitPending: Boolean(raw.recording.splitPending) } : null,
     summary: {
       active: active.length,
       averageProgress: active.length ? active.reduce((sum, s) => sum + s.progress, 0) / active.length : 0,
-      done: count('done'), onTrack: count('onTrack'), slow: count('slow'), stuck: count('stuck'), idle: count('idle'),
+      done: count('done'), caughtUp: count('caughtUp'), onTrack: count('onTrack'), slow: count('slow'), stuck: count('stuck'), idle: count('idle'),
       recentQuestions: raw.questions.filter(q => q.at >= now - 10 * 60_000).length,
       fastestDoneMs: doneTimes.length ? Math.min(...doneTimes) : null,
       usualStepMs,
@@ -283,7 +322,8 @@ export function buildClassroom(raw: ClassroomRaw, plan: PlanStep[], rawSteps: { 
       slow: active.filter(s => s.current === index && s.status === 'slow').length,
       stuck: active.filter(s => s.current === index && s.status === 'stuck').length,
     })),
-    doneCount: count('done'),
+    doneCount: count('done') + count('caughtUp'),
+    parts: partViews,
     steps,
     students: students.sort((a, b) => rank(a) - rank(b) || (b.sinceMs ?? 0) - (a.sinceMs ?? 0)),
     timeline,
@@ -300,11 +340,11 @@ export function buildClassroom(raw: ClassroomRaw, plan: PlanStep[], rawSteps: { 
       };
     })(),
     announcements: raw.announcements,
-    thresholds: { stuckMs: STUCK_MS, slowMs: SLOW_MS, stuckMinutes: STUCK_MS / 60_000 },
+    thresholds: { stuckMs: STUCK_MS, slowMs: SLOW_MS, stuckMinutes: STUCK_MS / 60_000, partGapSeconds },
   };
 }
 
 function rank(student: StudentView) {
   if (student.left) return 9;
-  return { stuck: 0, slow: 1, onTrack: 2, idle: 3, done: 4 }[student.status];
+  return { stuck: 0, slow: 1, onTrack: 2, caughtUp: 3, idle: 4, done: 5 }[student.status];
 }

@@ -4,7 +4,7 @@
 
 A small lab companion that turns an assistant's demonstration into guidance on a student's own screen.
 
-[Download the latest release](https://github.com/LightHoouse/LightHouse-App/releases/latest) · [Backend](https://github.com/LightHoouse/LightHosue-Backend) · [AI service](https://github.com/LightHoouse/LightHouse-AI)
+[Download the latest release](https://github.com/LightHoouse/LightHouse-App/releases/latest) Â· [Backend](https://github.com/LightHoouse/LightHosue-Backend) Â· [AI service](https://github.com/LightHoouse/LightHouse-AI)
 
 ## See it in action
 
@@ -134,6 +134,8 @@ Recordings include scroll direction/delta and drag start/end and sampled path no
 | Alt+Shift+R | Assistant record / pause / resume |
 | Alt+Shift+S | Assistant stop and save |
 | Alt+Shift+O | Assistant recording folder |
+| Alt+Shift+B | Assistant start a new part while recording |
+| Alt+Shift+I | Show or hide the status island |
 | Alt+Shift+M | Assistant class dashboard |
 | Alt+Shift+P | Assistant progress map |
 | Alt+Shift+N | Student continue to the next step |

@@ -240,7 +240,8 @@ test('portable session, local management, shortcuts and native drag/scroll guida
   await expect(a.locator('#group-prompt-limit')).toHaveValue('2');
   await expect(a.locator('#management-members')).toContainText('Gesture student');
   await expect(a.locator('#management-members')).toContainText('1 of 2 prompts used');
-  await expect(a.locator('#management-members')).toContainText('Step 2');
+  // Both recorded steps are done and the recording is stopped, so the student is finished.
+  await expect(a.locator('#management-members')).toContainText('Finished');
   await a.locator('#group-prompt-limit').fill('3');
   await a.locator('#class-prompt-form button').click();
   await expect(a.locator('#management-members')).toContainText('1 of 3 prompts used');

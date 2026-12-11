@@ -55,7 +55,10 @@ async function advanceStep(continueGuide=false) {
   busy = true; $('send').disabled = true;
   try {
     const guided = await api.guide(continueGuide?{continueGuide:true}:{next:true});
-    if (guided && guided.done) {
+    if (guided && guided.caughtUp) {
+      setGuiding(false);
+      message(guided.message, 'assistant notice');
+    } else if (guided && guided.done) {
       setGuiding(false);
       message('Done! You have completed all steps from the assistant.', 'assistant');
     } else if (guided && guided.resolved) {

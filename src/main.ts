@@ -14,6 +14,7 @@ import {RecorderStore} from './recorder-store.js';
 import {placeChat,dockChatAway} from './chat-placement.js';
 import {redactDeep,redactText} from './redact.js';
 import {buildClassroom,type ClassroomRaw,type PlanStep} from './classroom.js';
+import {buildParts,partOf,type PartMark} from './parts.js';
 import {cursorTip,fitAround,placeGuideBuddy,pointAlongPath,pointInRect,toDip,type Point,type Rect} from './guide-geometry.js';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
@@ -30,7 +31,7 @@ const displayNameSchema=z.string().trim().min(1).max(120);
 const limitSchema=z.number().int().min(0).max(1000).nullable();
 const createGroupSchema=z.object({name:displayNameSchema,groupName:displayNameSchema.optional(),promptLimit:limitSchema.optional()}).strict();
 const joinGroupSchema=z.object({name:displayNameSchema,code:z.string().trim().toUpperCase().regex(/^[A-Z0-9]{8}$/)}).strict();
-const classroomSettingsSchema=z.object({askEnabled:z.boolean().optional(),promptLimit:limitSchema.optional(),stuckMinutes:z.number().int().min(1).max(60).optional()}).strict();
+const classroomSettingsSchema=z.object({askEnabled:z.boolean().optional(),promptLimit:limitSchema.optional(),stuckMinutes:z.number().int().min(1).max(60).optional(),partGapSeconds:z.number().int().min(10).max(900).optional()}).strict();
 const overrideLimitSchema=z.object({memberId:z.string().uuid(),promptLimit:limitSchema}).strict();
 type Session={token:string;role:string;group:{groupId:string;name:string;code:string}};
 type WindowInfo={handle:string;title:string;process:string};
@@ -146,7 +147,7 @@ async function api(route:string,body?:unknown){const timeoutMs=route==='/v1/guid
 function native(args:string[]){return nativeClient.request(args);}
 function elapsedRecording(){return recordElapsedMs+(recording?Math.max(0,performance.now()-recordActiveSince):0);}
 function freezeRecording(){recordElapsedMs=elapsedRecording();recording=false;recordingScope='';}
-function state(){const displays=availableDisplays();return {version:app.getVersion(),update:updateInfo,lastExport,importPreview,session:session?{role:session.role,group:session.group}:null,recording,recordingId,captured,uploaded,pending:queue.length,recordError,recordElapsedMs:elapsedRecording(),recordingScope,hotkey,lastEvent,lastAction,hotkeyAt,chatError,guideStatus,guidePoint:guidePoint||null,helpRequested,displays,selectedDisplayId:displays.length>1?selectedDisplayId:'all'};}
+function state(){const displays=availableDisplays();return {version:app.getVersion(),update:updateInfo,lastExport,importPreview,session:session?{role:session.role,group:session.group}:null,recording,recordingId,captured,uploaded,pending:queue.length,recordError,recordElapsedMs:elapsedRecording(),recordingScope,hotkey,lastEvent,lastAction,hotkeyAt,chatError,guideStatus,guidePoint:guidePoint||null,helpRequested,partPending:Boolean(partPendingAt),displays,selectedDisplayId:displays.length>1?selectedDisplayId:'all'};}
 async function checkForUpdate(){const current=app.getVersion();try{const response=await fetch('https://api.github.com/repos/LightHoouse/LightHouse-App/releases/latest',{headers:{accept:'application/vnd.github+json','user-agent':'Lighthouse-App'},signal:AbortSignal.timeout(8000)});if(!response.ok)throw new Error('release lookup failed');const release=await response.json() as any;const latest=typeof release.tag_name==='string'?release.tag_name.replace(/^v/,''):null;updateInfo={current,latest,available:Boolean(latest&&/^\d+\.\d+\.\d+$/.test(latest)&&latest.split('.').reduce((r:number,n:string,i:number)=>r||Math.sign(Number(n)-Number(current.split('-')[0].split('.')[i])),0)>0),checkedAt:Date.now()};}catch{updateInfo={current,latest:null,available:false,checkedAt:Date.now(),error:'Failed to check for updates. Please try again.'};}update();return updateInfo;}
 async function openOfficialUpdate(){
  if(recordingId)throw new Error('Finish the recording before upgrading.');
@@ -211,7 +212,7 @@ async function startRecorder(){
  const picked=activeDisplayFilter();const recArgs=picked?['record-all',String(picked.bounds.x),String(picked.bounds.y),String(picked.bounds.width),String(picked.bounds.height)]:['record-all'];
  recordError='';recorder=spawn(nativePath(),recArgs,{windowsHide:true,stdio:['pipe','pipe','ignore']});const child=recorder;
  await new Promise<void>((resolve,reject)=>{let ready=false;const timer=setTimeout(()=>{child.kill();reject(new Error('Recorder did not respond.'));},10000);
- createInterface({input:child.stdout!}).on('line',line=>{try{const row=JSON.parse(line.replace(/^\uFEFF/,''));if(row.kind==='ready'){ready=true;clearTimeout(timer);recordActiveSince=performance.now();recording=true;update();resolve();}if(row.kind==='recording-scope'&&recorder===child){recordingScope=row.process?friendlyAppName(row.process):'Protected or unavailable window';update();}if(row.kind==='step'||row.kind==='enrichment'){const validated=portableStepSchema.safeParse({...row.step,enrichment:row.kind==='enrichment'});if(!validated.success){recordError='A recording action had invalid data and was skipped.';update();return;}const capturedEvent=redactDeep(validated.data);if(row.kind==='step'&&captured>=2000){void pause().catch(()=>{});recordError='Recording reached 2000 steps. Stop to save this lesson.';update();return;}enqueueStep(capturedEvent);mergeEvent(recordedEvents,capturedEvent);if(row.kind==='step'){captured++;lastEvent=row.step.event;lastAction={event:row.step.event,key:row.step.key||null,modifiers:row.step.modifiers||[],timestamp:row.step.timestamp||Date.now()};}scheduleRecorderSave();update();scheduleUpload();}if(row.kind==='error'){recordError=row.error;update();if(!ready){clearTimeout(timer);reject(new Error(row.error));}}}catch{recordError='Local storage failed. Recording paused.';void pause().catch(()=>{});update();}});
+ createInterface({input:child.stdout!}).on('line',line=>{try{const row=JSON.parse(line.replace(/^\uFEFF/,''));if(row.kind==='ready'){ready=true;clearTimeout(timer);recordActiveSince=performance.now();recording=true;update();resolve();}if(row.kind==='recording-scope'&&recorder===child){recordingScope=row.process?friendlyAppName(row.process):'Protected or unavailable window';update();}if(row.kind==='step'||row.kind==='enrichment'){const validated=portableStepSchema.safeParse({...row.step,enrichment:row.kind==='enrichment'});if(!validated.success){recordError='A recording action had invalid data and was skipped.';update();return;}const capturedEvent=redactDeep(validated.data);if(row.kind==='step'&&captured>=2000){void pause().catch(()=>{});recordError='Recording reached 2000 steps. Stop to save this lesson.';update();return;}enqueueStep(capturedEvent);mergeEvent(recordedEvents,capturedEvent);if(row.kind==='step'){captured++;partPendingAt=0;lastEvent=row.step.event;lastAction={event:row.step.event,key:row.step.key||null,modifiers:row.step.modifiers||[],timestamp:row.step.timestamp||Date.now()};}scheduleRecorderSave();update();scheduleUpload();}if(row.kind==='error'){recordError=row.error;update();if(!ready){clearTimeout(timer);reject(new Error(row.error));}}}catch{recordError='Local storage failed. Recording paused.';void pause().catch(()=>{});update();}});
  child.on('error',()=>{clearTimeout(timer);reject(new Error('Windows recorder is unavailable.'));});child.on('exit',()=>{if(recorder===child){recorder=undefined;freezeRecording();if(ready)recordError='Recording paused. Click resume.';update();}if(!ready){clearTimeout(timer);reject(new Error('Recorder failed to start.'));}});
  });
 }
@@ -369,20 +370,29 @@ async function classroomView(){
   const plan=normalizeStepFlow(rows,'').map((step:any):PlanStep=>{
    const target=step.target?.name||step.target?.automationId||step.target?.controlType||'';
    const label=step.event==='keypress'?`Press ${[...(step.modifiers||[]),step.key].filter(Boolean).join('+')}`:`${stepVerbs[step.event]||'Use'} ${target}`.trim();
-   return {stepId:step.stepId,seq:step.seq,event:step.event,label,instruction:buildStepInstruction(step,inferActivatedTarget(step),label+'.'),app:friendlyAppName(step.window?.process||'')};
+   return {stepId:step.stepId,seq:step.seq,event:step.event,label,instruction:buildStepInstruction(step,inferActivatedTarget(step),label+'.'),app:friendlyAppName(step.window?.process||''),process:step.window?.process||'',title:step.window?.title||'',url:step.window?.url??null,timestamp:Number(step.timestamp)||undefined};
   });
   cached={key,plan,raw:rows.map(row=>({stepId:row.stepId,seq:row.seq}))};
   classroomPlans.set(recordingId,cached);
  }
  return buildClassroom(raw,cached.plan,cached.raw);
 }
+let partPendingAt=0;
+async function newPart(){
+ if(session?.role!=='assistant')throw new Error('Only assistants can start a new part.');
+ if(!recordingId)throw new Error('Start recording first.');
+ await api('/v1/recordings/'+recordingId+'/parts/split',{after:Date.now()});
+ partPendingAt=Date.now();update();
+ return state();
+}
+const partActionSchema=z.object({recordingId:z.string().uuid(),action:z.enum(['split','merge','rename']),stepId:z.string().uuid(),name:z.string().trim().max(80).optional()}).strict();
 const announceSchema=z.object({text:z.string().trim().min(1).max(500)}).strict();
 const pushGuideSchema=z.object({memberIds:z.array(z.string().uuid()).min(1).max(200),stepId:z.string().uuid()}).strict();
 const memberActionSchema=z.object({memberId:z.string().uuid()}).strict();
 const stepActionSchema=z.object({stepId:z.string().uuid()}).strict();
 
 // Students poll a small inbox for announcements and assistant nudges.
-let inboxSince=0,inboxBusy=false,helpRequested=false;
+let inboxSince=0,inboxBusy=false,helpRequested=false,caughtUp=false,caughtUpSeq=0;
 function chatNotice(text:string,kind='notice'){
  if(!chat||chat.isDestroyed())return;
  chat.webContents.send('chat:notice',{text,kind});
@@ -400,6 +410,11 @@ async function pollInbox(){
   if(!inboxSince){inboxSince=inbox.now;helpRequested=Boolean(inbox.helpRequestedAt);return;}
   inboxSince=Math.max(inboxSince,...inbox.announcements.map((a:any)=>a.at),...inbox.nudges.map((n:any)=>n.at));
   helpRequested=Boolean(inbox.helpRequestedAt);
+  if(caughtUp&&cachedPlan){
+   const group=await api('/v1/group').catch(()=>null);
+   const rec=(group?.recordings||[]).find((r:any)=>r.recordingId===cachedPlan!.recordingId);
+   if(rec&&Number(rec.nextSeq||0)>caughtUpSeq){caughtUp=false;await ensureChatOpen();chat.webContents.send('chat:notice',{text:'Your assistant recorded a new step. Press '+keyLabel('Alt+Shift+N')+' to continue.',kind:'announcement'});}
+  }
   for(const announcement of inbox.announcements){
    await ensureChatOpen();
    chatNotice('Announcement from your assistant: '+announcement.text,'announcement');
@@ -434,7 +449,7 @@ function nextStepShortcut(){
 // one line of live status; on hover it expands with class or student details.
 const islandSize={collapsed:{width:230,height:34},expanded:{width:500,height:290}};
 let island:BrowserWindow|undefined,islandEnabled=true,islandOpen=false,islandHoverTimer:ReturnType<typeof setTimeout>|undefined;
-let islandClass:any=null,islandStudent:{prompt:{used:number;limit:number|null}|null;askEnabled:boolean}|null=null,islandFetchedAt=0,islandBusy=false;
+let islandClass:any=null,islandStudent:{prompt:{used:number;limit:number|null}|null;askEnabled:boolean;marks:Record<string,PartMark>;gap:number|null;live:boolean}|null=null,islandFetchedAt=0,islandBusy=false;
 function islandPrefFile(){return path.join(app.getPath('userData'),'island.json');}
 function islandBounds(open:boolean){
  const display=screen.getPrimaryDisplay().bounds,size=open?islandSize.expanded:islandSize.collapsed;
@@ -447,16 +462,22 @@ function islandPayload(){
  const plan=cachedPlan&&cachedPlan.recordingId===lastRecording?cachedPlan:undefined;
  return {
   role:session.role,group:{name:session.group.name},size:islandSize.collapsed,
-  keys:{ask:keyLabel('Alt+L'),next:keyLabel('Alt+Shift+N'),help:keyLabel('Alt+Shift+H'),dashboard:keyLabel('Alt+Shift+M'),map:keyLabel('Alt+Shift+P'),record:keyLabel('Alt+Shift+R'),stop:keyLabel('Alt+Shift+S')},
-  recording:session.role==='assistant'&&recordingId?{active:true,paused:!recording,elapsedMs:elapsedRecording(),captured}:null,
+  keys:{part:keyLabel('Alt+Shift+B'),ask:keyLabel('Alt+L'),next:keyLabel('Alt+Shift+N'),help:keyLabel('Alt+Shift+H'),dashboard:keyLabel('Alt+Shift+M'),map:keyLabel('Alt+Shift+P'),record:keyLabel('Alt+Shift+R'),stop:keyLabel('Alt+Shift+S')},
+  recording:session.role==='assistant'&&recordingId?{active:true,paused:!recording,elapsedMs:elapsedRecording(),captured,partPending:Boolean(partPendingAt),part:islandClass?.parts?.at?.(-1)?.name??''}:null,
   class:session.role==='assistant'?islandClass:null,
   student:session.role==='student'?{
-   step:plan&&plan.steps.length?{current:Math.min(plan.steps.length,Math.max(1,plan.index+1)),total:plan.steps.length}:null,
+   step:plan&&plan.steps.length?studentPartInfo(plan):null,caughtUp,
    guiding:Boolean(guidePoint),helpRequested,askEnabled:islandStudent?.askEnabled!==false,prompt:islandStudent?.prompt??null,
    instruction:buddyBubble?.text??'',
    lastQuestion:[...conversation].reverse().find(turn=>turn.role==='user')?.content?.slice(0,140)??'',
   }:null,
  };
+}
+function studentPartInfo(plan:{steps:any[];index:number}){
+ const current=Math.min(plan.steps.length,Math.max(1,plan.index+1));
+ const parts=buildParts(plan.steps.map(s=>({stepId:s.stepId,seq:s.seq,process:s.window?.process,title:s.window?.title,url:s.window?.url??null,timestamp:Number(s.timestamp)||undefined,label:s.target?.name||''})),islandStudent?.marks??{},islandStudent?.gap??undefined);
+ const p=parts[partOf(parts,current-1)];
+ return {current,total:plan.steps.length,part:p?{index:p.index+1,total:parts.length,name:p.name,step:current-p.start,steps:p.end-p.start+1}:null,live:islandStudent?.live===true};
 }
 function sendIsland(){if(island&&!island.isDestroyed()&&island.isVisible())island.webContents.send('island:data',islandPayload());}
 function syncIsland(){
@@ -493,15 +514,17 @@ async function refreshIsland(force=false){
    if(session!==owner)return;
    islandClass=view.recording?{
     recordingName:view.recording.name,live:view.recording.live,summary:view.summary,perStep:view.perStep,doneCount:view.doneCount,stuckMinutes:view.thresholds.stuckMinutes,
-    bottleneck:view.bottleneck?{index:view.bottleneck.index,label:view.steps[view.bottleneck.index]?.label??'',stuck:view.bottleneck.stuck}:null,
-    needsHelp:view.students.filter(s=>!s.left&&s.status==='stuck').slice(0,4).map(s=>({memberId:s.memberId,name:s.name,step:s.current+1,stepLabel:view.steps[s.current]?.label??'',sinceMs:s.sinceMs,help:Boolean(s.helpRequestedAt),reason:s.reasons[0]?.text??''})),
-    questions:view.questions.slice(0,3).map(q=>({name:q.name,text:q.text,at:q.at,step:q.askedOnStep===null?null:q.askedOnStep+1,app:q.app,mode:q.mode})),
+    bottleneck:view.bottleneck?{index:view.bottleneck.index,label:view.steps[view.bottleneck.index]?.label??'',stuck:view.bottleneck.stuck,part:view.bottleneck.part,partName:view.parts[view.bottleneck.part]?.name??'',stepInPart:view.bottleneck.index-(view.parts[view.bottleneck.part]?.start??0)+1,partSteps:view.parts[view.bottleneck.part]?.steps??0}:null,
+    needsHelp:view.students.filter(s=>!s.left&&s.status==='stuck').slice(0,6).map(s=>({memberId:s.memberId,name:s.name,step:s.current+1,part:s.part+1,partName:view.parts[s.part]?.name??'',stepInPart:s.stepInPart+1,partSteps:view.parts[s.part]?.steps??0,stepLabel:view.steps[s.current]?.label??'',sinceMs:s.sinceMs,help:Boolean(s.helpRequestedAt),reason:s.reasons[0]?.text??''})),
+    questions:view.questions.slice(0,4).map(q=>{const part=q.askedOnStep===null?undefined:view.parts.find(p=>q.askedOnStep!>=p.start&&q.askedOnStep!<=p.end);return {name:q.name,text:q.text,at:q.at,step:q.askedOnStep===null?null:q.askedOnStep+1,part:part?part.index+1:null,stepInPart:part&&q.askedOnStep!==null?q.askedOnStep-part.start+1:null,app:q.app,mode:q.mode};}),
     limits:view.limits,steps:view.steps.length,stepLabels:view.steps.map(step=>step.label),
-   }:{recordingName:'',summary:view.summary,perStep:[],doneCount:0,stuckMinutes:view.thresholds.stuckMinutes,bottleneck:null,needsHelp:[],questions:[],limits:view.limits,steps:0};
+    parts:view.parts.map(p=>({index:p.index,name:p.name,steps:p.steps,here:p.here,stuck:p.stuck,slow:p.slow,onTrack:p.onTrack,live:p.live})),caughtUp:view.summary.caughtUp,
+   }:{recordingName:'',summary:view.summary,perStep:[],parts:[],caughtUp:0,doneCount:0,stuckMinutes:view.thresholds.stuckMinutes,bottleneck:null,needsHelp:[],questions:[],limits:view.limits,steps:0};
   }else{
    const group=await api('/v1/group');
    if(session!==owner)return;
-   islandStudent={prompt:group.promptUsage??null,askEnabled:group.group?.askEnabled!==false};
+   const rec=(group.recordings||[]).find((r:any)=>r.recordingId===(cachedPlan?.recordingId||lastRecording))??(group.recordings||[])[0];
+   islandStudent={prompt:group.promptUsage??null,askEnabled:group.group?.askEnabled!==false,marks:rec?.partMarks??{},gap:group.group?.partGapSeconds??null,live:rec?.status==='recording'};
   }
   islandFetchedAt=Date.now();
   sendIsland();
@@ -521,6 +544,7 @@ function islandAction(input:any){
   if(command==='progress-map'){showPanel();panel.webContents.send('lab:progress-map');return;}
   if(command==='student'&&typeof input.memberId==='string'&&/^[0-9a-f-]{36}$/i.test(input.memberId)){showPanel();panel.webContents.send('lab:open-student',input.memberId);return;}
   if(command==='record-toggle')return void recordToggle();
+  if(command==='new-part')return void newPart().catch(e=>{recordError=e.message;update();});
   if(command==='record-stop')return void stop().then(showManagement).catch(e=>{recordError=e.message;update();});
  }
  if(session?.role==='student'){
@@ -544,6 +568,7 @@ function setupShortcuts(){
  if(session?.role==='assistant'){
   register('Alt+Shift+M','Open class dashboard',showManagement);
   register('Alt+Shift+P','Open progress map',()=>{showPanel();panel.webContents.send('lab:progress-map');});
+  register('Alt+Shift+B','Start a new part while recording',()=>{void newPart().catch(e=>{recordError=e.message;update();});});
  }
  if(session?.role==='student'){
   register('Alt+Shift+N','Continue to the next step',nextStepShortcut);
@@ -580,7 +605,7 @@ async function openChat(capturedContext?:WindowInfo){
  chat.webContents.send('chat:open',{context:studentContext?.process||'Desktop'});chat.show();forceFocusChat();chat.webContents.send('chat:open',{context:studentContext?.process||'Desktop'});setTimeout(()=>{forceFocusChat();},80);update();
 }
 function syncRole(){
- scheduleBuddy();inboxSince=0;helpRequested=false;islandClass=null;islandStudent=null;islandFetchedAt=0;syncIsland();void refreshIsland(true);
+ scheduleBuddy();inboxSince=0;helpRequested=false;caughtUp=false;caughtUpSeq=0;islandClass=null;islandStudent=null;islandFetchedAt=0;syncIsland();void refreshIsland(true);
  globalShortcut.unregisterAll();shortcutHelper?.kill();shortcutHelper=undefined;hotkey=false;
  if(session?.role==='student'){
   if(process.platform!=='win32'&&globalShortcut.register('Alt+L',()=>{if(Date.now()-hotkeyAt<400)return;hotkeyAt=Date.now();void openChat().catch(error=>{chatError=error.message;update();});})){hotkey=true;}else{
@@ -743,9 +768,19 @@ async function guide(input:any){
  if(continuing){command={...command,cmdId:randomUUID(),progressRequest:undefined};}
  else if(usePreloaded){
   const nextIdx=cachedPlan!.index+1;
+  if(nextIdx>=cachedPlan!.steps.length){
+   const fresh=await api('/v1/recordings/'+cachedPlan!.recordingId+'/steps?compact=1').catch(()=>null);
+   const planned=fresh?normalizeStepFlow(Array.isArray(fresh.steps)?fresh.steps:[],context?.process||''):[];
+   if(planned.length>cachedPlan!.steps.length){cachedPlan!.steps=planned;caughtUp=false;}
+  }
+  if(nextIdx>=cachedPlan!.steps.length){
+   const group=await api('/v1/group').catch(()=>null);
+   const rec=(group?.recordings||[]).find((r:any)=>r.recordingId===cachedPlan!.recordingId);
+   if(rec?.status==='recording'){cachedPlan!.index=nextIdx-1;caughtUp=true;caughtUpSeq=cachedPlan!.steps.at(-1)?.seq??0;hideGuide(false);update();return {caughtUp:true,message:'You are caught up with your assistant. Lighthouse will tell you when the next step is ready.'};}
+  }
   if(nextIdx>=cachedPlan!.steps.length){cachedPlan!.index=nextIdx;hideGuide(false);chatAnchor=screen.getCursorScreenPoint();if(chat&&!chat.isDestroyed()&&chat.isVisible())sizeChat(chatSize.expanded,chatSize.width,chatSize.height);return {done:true,message:'You have reached the end of the recording.'};}
   const nextStep=cachedPlan!.steps[nextIdx];
-  cachedPlan!.index=nextIdx;
+  cachedPlan!.index=nextIdx;caughtUp=false;
   command={cmdId:randomUUID(),source:'recording',explanation:'',mode:'guide',step:nextStep,say:'',total:cachedPlan!.steps.length};
  }else{
   cachedPlan=undefined;
@@ -856,7 +891,7 @@ app.whenReady().then(async()=>{
  const shared={icon:path.join(dir,'ui/logo-mark.png'),frame:false,show:false,webPreferences};
  panel=new BrowserWindow({...shared,width:520,height:700,minWidth:460,minHeight:560,resizable:true,maximizable:true,minimizable:true,backgroundColor:'#f7f8fa'});
  panel.on('maximize',()=>panel.webContents.send('lab:window-state',{maximized:true}));panel.on('unmaximize',()=>panel.webContents.send('lab:window-state',{maximized:false}));
- toolbar=new BrowserWindow({...shared,width:400,height:76,resizable:false,transparent:true,alwaysOnTop:true,skipTaskbar:true});
+ toolbar=new BrowserWindow({...shared,width:440,height:76,resizable:false,transparent:true,alwaysOnTop:true,skipTaskbar:true});
  chat=new BrowserWindow({...shared,width:380,height:430,resizable:false,transparent:true,alwaysOnTop:true,skipTaskbar:true});chat.on('blur',()=>{if(chat&&!chat.isDestroyed()&&chat.isVisible()&&chatSize.expanded){chat.setAlwaysOnTop(true,'screen-saver');}});
  const markerOptions={...shared,width:100,height:50,transparent:true,alwaysOnTop:true,focusable:false,skipTaskbar:true};
  marker=new BrowserWindow(markerOptions);marker.setIgnoreMouseEvents(true);
@@ -892,10 +927,10 @@ app.whenReady().then(async()=>{
  handle('lab:resume',()=>[toolbar],async()=>{if(stopRequested)throw new Error('Session is finishing. Waiting for sync.');if(!recordingId||recording)throw new Error('No paused recording.');await startRecorder();return state();});
  handle('lab:stop',()=>[toolbar],async()=>{await stop();showManagement();return state();});
  handle('lab:chat-size',()=>[chat],input=>sizeChat(input?.expanded===true,Number.isFinite(input?.width)?input.width:116,Number.isFinite(input?.height)?input.height:180));
- handle('lab:window',()=>[panel],input=>{const action=input?.action;if(action==='minimize')panel.minimize();else if(action==='maximize'){if(panel.isMaximized())panel.unmaximize();else panel.maximize();}else if(action==='close')panel.hide();return {maximized:panel.isMaximized()};});handle('lab:island-hover',()=>[island!],hovering=>{setIslandHover(hovering===true);});handle('lab:island-action',()=>[island!],islandAction);handle('lab:island-pref',()=>[panel],input=>typeof input?.enabled==='boolean'?setIslandEnabled(input.enabled):{enabled:islandEnabled});handle('lab:guide',()=>[chat],guide);handle('lab:open-chat',()=>[panel],()=>openChat());handle('lab:hide-chat',()=>[chat],hideChat);
+ handle('lab:window',()=>[panel],input=>{const action=input?.action;if(action==='minimize')panel.minimize();else if(action==='maximize'){if(panel.isMaximized())panel.unmaximize();else panel.maximize();}else if(action==='close')panel.hide();return {maximized:panel.isMaximized()};});handle('lab:new-part',()=>[toolbar,panel],newPart);handle('lab:part-action',()=>[panel],input=>{const {recordingId:id,action,stepId,name}=partActionSchema.parse(input);if(session?.role!=='assistant')throw new Error('Only assistants can edit parts.');return api('/v1/recordings/'+id+'/parts/'+action,{stepId,...(action==='rename'?{name:name??''}:{})});});handle('lab:island-hover',()=>[island!],hovering=>{setIslandHover(hovering===true);});handle('lab:island-action',()=>[island!],islandAction);handle('lab:island-pref',()=>[panel],input=>typeof input?.enabled==='boolean'?setIslandEnabled(input.enabled):{enabled:islandEnabled});handle('lab:guide',()=>[chat],guide);handle('lab:open-chat',()=>[panel],()=>openChat());handle('lab:hide-chat',()=>[chat],hideChat);
  handle('lab:show-panel',all,showPanel);handle('lab:hide-panel',()=>[panel],()=>panel.hide());handle('lab:quit',manage,quit);
  await Promise.all([panel.loadFile(path.join(dir,'ui/panel.html')),toolbar.loadFile(path.join(dir,'ui/toolbar.html')),chat.loadFile(path.join(dir,'ui/chat.html')),marker.loadFile(path.join(dir,'ui/marker.html')),endMarker.loadFile(path.join(dir,'ui/marker.html')),buddy.loadFile(path.join(dir,'ui/buddy.html')),island.loadFile(path.join(dir,'ui/island.html'))]);
- const work=screen.getPrimaryDisplay().workArea;toolbar.setPosition(Math.round(work.x+(work.width-400)/2),Math.max(work.y+18,screen.getPrimaryDisplay().bounds.y+islandSize.collapsed.height+12));
+ const work=screen.getPrimaryDisplay().workArea;toolbar.setPosition(Math.round(work.x+(work.width-440)/2),Math.max(work.y+18,screen.getPrimaryDisplay().bounds.y+islandSize.collapsed.height+12));
  tray=new Tray(nativeImage.createFromPath(path.join(dir,'ui/tray.png')));tray.on('click',()=>{if(session?.role==='assistant')toolbar.show();else showPanel();});
  screen.on('display-metrics-changed',()=>{refreshGuideDisplays();syncIsland();});screen.on('display-added',syncIsland);screen.on('display-removed',syncIsland);
  screen.on('display-added',refreshGuideDisplays);
