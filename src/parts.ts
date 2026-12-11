@@ -2,11 +2,10 @@
 // Lessons often run for an hour and produce hundreds of steps; parts group them
 // into the sections an assistant actually teaches ("Frame", "Login button").
 // Parts are derived from the steps on every read, so they update live as new
-// steps arrive, and assistant edits (split, merge, rename) are stored as marks.
+// steps arrive. The assistant does not have to do anything while recording.
 
 export type PartStep = { stepId: string; seq: number; process?: string; title?: string; url?: string | null; timestamp?: number; label?: string };
-export type PartMark = { split?: boolean; merge?: boolean; name?: string };
-export type Part = { index: number; startStepId: string; start: number; end: number; name: string; autoName: string; custom: boolean; reason: 'start' | 'app' | 'document' | 'pause' | 'manual'; app: string };
+export type Part = { index: number; startStepId: string; start: number; end: number; name: string; reason: 'start' | 'app' | 'document' | 'pause'; app: string };
 
 export const DEFAULT_PART_GAP_SECONDS = 60;
 const MIN_AUTO_PART_STEPS = 2;
@@ -37,21 +36,18 @@ function nameFor(step: PartStep): string {
   return app ? `${app} · ${doc}` : doc;
 }
 
-export function buildParts(steps: PartStep[], marks: Record<string, PartMark> = {}, gapSeconds = DEFAULT_PART_GAP_SECONDS): Part[] {
+export function buildParts(steps: PartStep[], gapSeconds = DEFAULT_PART_GAP_SECONDS): Part[] {
   if (!steps.length) return [];
   const gapMs = Math.max(10, Math.min(900, gapSeconds || DEFAULT_PART_GAP_SECONDS)) * 1000;
   const starts: { at: number; reason: Part['reason'] }[] = [{ at: 0, reason: 'start' }];
   let context = { process: (steps[0].process || '').toLowerCase(), doc: documentOf(steps[0]) };
   for (let i = 1; i < steps.length; i++) {
-    const step = steps[i], previous = steps[i - 1], mark = marks[step.stepId];
+    const step = steps[i], previous = steps[i - 1];
     const process = (step.process || '').toLowerCase();
     let reason: Part['reason'] | null = null;
-    if (mark?.split) reason = 'manual';
-    else if (!mark?.merge) {
-      if (!launchers.test(process) && process && process !== context.process) reason = 'app';
-      else if (!launchers.test(process) && documentOf(step) && documentOf(step) !== context.doc) reason = 'document';
-      else if (step.timestamp && previous.timestamp && step.timestamp - previous.timestamp >= gapMs) reason = 'pause';
-    }
+    if (!launchers.test(process) && process && process !== context.process) reason = 'app';
+    else if (!launchers.test(process) && documentOf(step) && documentOf(step) !== context.doc) reason = 'document';
+    else if (step.timestamp && previous.timestamp && step.timestamp - previous.timestamp >= gapMs) reason = 'pause';
     if (!launchers.test(process) && process) context = { process, doc: documentOf(step) || context.doc };
     if (reason) starts.push({ at: i, reason });
   }
@@ -59,20 +55,19 @@ export function buildParts(steps: PartStep[], marks: Record<string, PartMark> = 
   for (let i = starts.length - 1; i >= 1; i--) {
     const size = (starts[i + 1]?.at ?? steps.length) - starts[i].at;
     const isLast = i === starts.length - 1;
-    if (starts[i].reason !== 'manual' && size < MIN_AUTO_PART_STEPS && !isLast) starts.splice(i, 1);
+    if (size < MIN_AUTO_PART_STEPS && !isLast) starts.splice(i, 1);
   }
   const seen = new Set<string>();
   const action = (step?: PartStep) => (step?.label || '').replace(/^(Click|Double-click|Right-click|Drag on|Drag|Press|Type into|Scroll|Use shortcut on|Use)\s+/i, '').trim();
   return starts.map((start, index) => {
     const end = (starts[index + 1]?.at ?? steps.length) - 1;
     const first = steps[start.at];
-    const custom = marks[first.stepId]?.name?.trim();
     // Several parts in the same file: describe each one by what happens in it.
     const context = nameFor(first), firstAction = action(first), lastAction = action(steps[end]);
     const doc = documentOf(first) || appLabel(first.process) || 'Tutorial';
-    const autoName = !seen.has(context) || !firstAction ? context : firstAction === lastAction || start.at === end ? `${doc}: ${firstAction}` : `${doc}: ${firstAction} → ${lastAction}`;
+    const name = !seen.has(context) || !firstAction ? context : firstAction === lastAction || start.at === end ? `${doc}: ${firstAction}` : `${doc}: ${firstAction} → ${lastAction}`;
     seen.add(context);
-    return { index, startStepId: first.stepId, start: start.at, end, name: custom || autoName, autoName, custom: Boolean(custom), reason: start.reason, app: appLabel(first.process) };
+    return { index, startStepId: first.stepId, start: start.at, end, name, reason: start.reason, app: appLabel(first.process) };
   });
 }
 

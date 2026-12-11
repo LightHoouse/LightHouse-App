@@ -24,9 +24,8 @@ const assistantTabs={
  recording:{label:'Recording',show:()=>Boolean(data.recording?.active),render(main,actions){
   const r=data.recording,row=el('div','row');row.append(el('b','big',r.paused?'Paused':clockTime(r.elapsedMs+(Date.now()-receivedAt))),el('small','dim',`${r.captured} actions captured`));
   main.append(row);
-  if(r.part)main.append(el('p','note',r.partPending?'A new part starts at your next action.':`Recording ${r.part}. Press New part when you move on to a new topic.`));
-  else main.append(el('p','note','Every click, drag and shortcut you make becomes a tutorial step for students.'));
-  actions.append(action(r.paused?'Resume':'Pause','record-toggle','primary',data.keys.record),action(r.partPending?'Next action':'New part','new-part','',data.keys.part),action('Stop','record-stop','',data.keys.stop));
+  main.append(el('p','note',r.part?`Now recording ${r.part}. Lighthouse starts a new part by itself when you switch app or file.`:'Every click, drag and shortcut you make becomes a tutorial step for students.'));
+  actions.append(action(r.paused?'Resume':'Pause','record-toggle','primary',data.keys.record),action('Stop and save','record-stop','',data.keys.stop));
  }},
  class:{label:'Class',show:()=>true,render(main,actions){
   const c=data.class;

@@ -41,7 +41,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: LightHoouse/LightHosue-Backend
-          ref: c14114d3970ee19f8acf568316962f4f60f63e58
+          ref: 610efa55a6ac9ea60d07e827009674eba2efd517
           path: backend-test
       - name: Prepare isolated backend for desktop E2E
         run: |

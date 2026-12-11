@@ -41,11 +41,11 @@ try{
   {process:'chrome',title:'Figma - Google Chrome',url:'https://www.figma.com',steps:['Drafts','New design file','Open in desktop app']},
   {process:'Figma',title:'Login page – Figma',steps:['Frame tool','Desktop 1440','Rename frame','Fill','Background colour','Layout grid','Columns 12','Gutter 24','Rectangle tool','Card','Corner radius 16','Drop shadow','Align centre','Group card']},
   {process:'Figma',title:'Login page – Figma',pauseBefore:150,steps:['Text tool','Title text','Font Inter','Size 32','Bold','Rectangle tool','Email field','Stroke','Placeholder text','Duplicate field','Password field','Eye icon','Auto layout','Spacing 16','Padding 24','Label Email','Label Password','Forgot password link','Underline','Text colour','Align left','Group form']},
-  {process:'Figma',title:'Login page – Figma',name:'Login button',manual:true,steps:['Rectangle tool','Button','Fill primary','Corner radius 12','Text tool','Sign in label','Auto layout','Hug contents','Padding 14','Create component','Variant hover','Fill hover','Variant pressed','Fill pressed','Variant disabled','Opacity 40','Rename variants','Place button']},
+  {process:'Figma',title:'Login page – Figma',pauseBefore:75,steps:['Rectangle tool','Button','Fill primary','Corner radius 12','Text tool','Sign in label','Auto layout','Hug contents','Padding 14','Create component','Variant hover','Fill hover','Variant pressed','Fill pressed','Variant disabled','Opacity 40','Rename variants','Place button']},
   {process:'Figma',title:'Components – Figma',steps:['Assets panel','Search input','Insert input','Detach instance','Swap icon','Mail icon','Lock icon','Colour styles','Create style','Primary 500','Text styles','Heading','Body','Apply styles','Publish library','Close assets']},
   {process:'Figma',title:'Login page – Figma',pauseBefore:90,steps:['Prototype tab','Select button','Add interaction','On click','Navigate to','Dashboard frame','Smart animate','Duration 300','Ease out','Select field','While focused','Change to','Focused variant','Preview','Present','Share','Copy link','Comment']},
  ];
- const recordingId=randomUUID(),steps=[],marks={};
+ const recordingId=randomUUID(),steps=[];
  let at=now-58*min,seq=0;
  for(const section of lesson){
   if(section.pauseBefore)at+=section.pauseBefore*1000;
@@ -55,11 +55,10 @@ try{
    const step={stepId:randomUUID(),eventId:randomUUID(),recordingId,groupId:group.groupId,seq,event:drag?'dragDrop':'click',
     target:{automationId:'',name,controlType:drag?'Pane':'Button'},window:{process:section.process,title:section.title,url:section.url??null},
     ...(drag?{motion:{start:[.3,.3],end:[.6,.62]}}:{}),timestamp:at,enrichment:false,typedText:null,typedTextSensitive:false,expiresAt};
-   if(i===0&&section.manual)marks[step.stepId]={split:true,...(section.name?{name:section.name}:{})};
    steps.push(step);
   });
  }
- await db.collection('recordings').insertOne({recordingId,groupId:group.groupId,name:'Build a login page in Figma',process:'*',status:'recording',createdAt:now-58*min,nextSeq:steps.length,partMarks:marks,expiresAt});
+ await db.collection('recordings').insertOne({recordingId,groupId:group.groupId,name:'Build a login page in Figma',process:'*',status:'recording',createdAt:now-58*min,nextSeq:steps.length,expiresAt});
  await db.collection('recordedSteps').insertMany(steps);
  const total=steps.length;
 

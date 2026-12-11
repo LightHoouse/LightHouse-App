@@ -3,7 +3,7 @@
 // Loaded after panel.js and shares its helpers ($, api, act, navigate, initials).
 let mapFilter='all',selectedStep=null,selectedPart=null,stepBack='progress-map';
 const statusLabel={done:'Done',caughtUp:'Caught up',onTrack:'On track',slow:'Slow',stuck:'Stuck',idle:'Not started'};
-const reasonLabel={start:'Start of the recording',app:'Switched app',document:'Opened a different file or page',pause:'Pause in the recording',manual:'Started by you'};
+const reasonLabel={start:'Start of the recording',app:'Started when you switched app',document:'Started when you opened a different file or page',pause:'Started after a pause in the recording'};
 const modeLabel={guide:'Pointed with the blue cursor',explain:'Explained in chat',clarify:'Asked the student to clarify',unanswered:'No answer saved'};
 function el(tag,className,text){const node=document.createElement(tag);if(className)node.className=className;if(text!==undefined)node.textContent=text;return node;}
 function duration(ms){if(ms===null||ms===undefined)return '-';const total=Math.round(ms/1000);const h=Math.floor(total/3600),m=Math.floor(total/60)%60,s=total%60;return h?`${h}h ${String(m).padStart(2,'0')}m`:m?`${m}m ${String(s).padStart(2,'0')}s`:`${s}s`;}
@@ -72,7 +72,7 @@ function partsCard(v,title='Students per part'){
  const track=el('span','part-track');const stack=el('span','part-stack');stack.style.width=(v.doneCount/peak*100)+'%';const seg=el('span','seg done');seg.style.flexGrow='1';if(v.doneCount)stack.append(seg);track.append(stack);
  const meta=el('span','part-meta');meta.append(el('strong','',String(v.doneCount)));
  row.append(name,track,meta);c.append(row);
- c.append(el('small','muted chart-caption',`Bars show how many students are in each part right now. Parts are made automatically when the assistant switches app or file, or pauses for ${v.thresholds.partGapSeconds}s or more.`));
+ c.append(el('small','muted chart-caption',`Bars show how many students are in each part right now. Lighthouse groups steps into parts automatically: a new part starts when you switch app or file, or after a pause of ${v.thresholds.partGapSeconds} seconds.`));
  return c;
 }
 
@@ -87,9 +87,7 @@ function renderClassroom(){
  rec.append(el('span','eyebrow',v.recording.live?'RECORDING · LIVE':'TUTORIAL'),el('strong','',v.recording.name),el('small','muted',`${v.parts.length} parts · ${v.recording.steps} steps · started ${clock(v.recording.createdAt)} · ${s.active} students`));
  if(v.recording.live&&livePart){
   const now=el('div','rec-now');now.append(el('small','muted','You are recording'),el('strong','',partLabel(livePart)));
-  const split=el('button','secondary compact-action',v.recording.splitPending?'Starts at your next action':'Start new part');split.type='button';split.disabled=v.recording.splitPending;
-  split.onclick=()=>act(async()=>{await api.newPart();await management();});
-  now.append(split);rec.append(now);
+  rec.append(now);
  }
  rec.prepend(live);root.append(rec);
 
@@ -211,15 +209,9 @@ function renderPart(){
  const v=view(),root=$('part-detail-body');if(!root||!v||selectedPart===null)return;const p=v.parts[selectedPart];if(!p)return;root.replaceChildren();
  $('part-eyebrow').textContent=`PART ${p.index+1} OF ${v.parts.length}${p.live?' · LIVE':''}`;$('part-title').textContent=p.name;
  const info=card();
- info.append(el('span','eyebrow','ABOUT THIS PART'),el('p','',`${p.steps} steps in ${p.app||'the recorded app'}. ${reasonLabel[p.reason]||''}${p.custom?'':' · named automatically'}.`));
- const rename=el('form','announce-form');const input=el('input');input.value=p.custom?p.name:'';input.placeholder=p.autoName;input.maxLength=80;input.setAttribute('aria-label','Part name');
- const save=el('button','secondary compact-action','Rename');save.type='submit';rename.append(input,save);
- rename.onsubmit=event=>{event.preventDefault();void act(async()=>{await api.partAction({recordingId:v.recording.recordingId,action:'rename',stepId:p.startStepId,name:input.value.trim()});await management();renderPart();});};
- info.append(rename);
- const tools=el('div','part-tools');
- if(p.index>0){const merge=el('button','text-button','Merge into previous part');merge.type='button';merge.onclick=()=>act(async()=>{await api.partAction({recordingId:v.recording.recordingId,action:'merge',stepId:p.startStepId});await management();openPart(p.index-1);});tools.append(merge);}
+ info.append(el('span','eyebrow','ABOUT THIS PART'),el('p','',`${p.steps} steps in ${p.app||'the recorded app'}. ${reasonLabel[p.reason]||''}.`));
  const nav=el('div','step-nav');if(p.index>0){const prev=el('button','text-button','← Part '+p.index);prev.type='button';prev.onclick=()=>openPart(p.index-1);nav.append(prev);}if(p.index<v.parts.length-1){const next=el('button','text-button','Part '+(p.index+2)+' →');next.type='button';next.onclick=()=>openPart(p.index+1);nav.append(next);}
- info.append(tools,nav);root.append(info);
+ info.append(nav);root.append(info);
 
  const kpis=el('div','kpi-grid three');
  for(const [label,value,sub,kind] of [['Students here',String(p.here),`${p.stuck} stuck · ${p.slow} slow`,p.stuck?'alert':''],['Typical time',duration(p.medianMs),'sum of step medians',''],['Questions',String(p.questions),'asked in this part','']]){const box=el('div','kpi '+kind);box.append(el('small','',label),el('strong','',value),el('small','muted',sub));kpis.append(box);}
@@ -235,10 +227,6 @@ function renderPart(){
   const med=el('span','pstep-med');const t=el('span','hbar-track');const f=el('span','hbar-fill');f.style.width=((step.medianMs||0)/medPeak*100)+'%';t.append(f);med.append(t,el('small','',duration(step.medianMs)));
   open.append(here,el('strong','pstep-count',step.onStep?String(step.onStep):''),med);
   row.append(open);
-  const split=el('button','pstep-split','Split here');split.type='button';split.title='Start a new part at this step';
-  if(step.index>p.start)split.onclick=()=>act(async()=>{await api.partAction({recordingId:v.recording.recordingId,action:'split',stepId:step.stepId});await management();renderPart();});
-  else{split.disabled=true;split.classList.add('placeholder');split.setAttribute('aria-hidden','true');split.tabIndex=-1;}
-  row.append(split);
   stepsCard.append(row);
  }
  root.append(stepsCard);

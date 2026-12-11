@@ -134,7 +134,6 @@ Recordings include scroll direction/delta and drag start/end and sampled path no
 | Alt+Shift+R | Assistant record / pause / resume |
 | Alt+Shift+S | Assistant stop and save |
 | Alt+Shift+O | Assistant recording folder |
-| Alt+Shift+B | Assistant start a new part while recording |
 | Alt+Shift+I | Show or hide the status island |
 | Alt+Shift+M | Assistant class dashboard |
 | Alt+Shift+P | Assistant progress map |

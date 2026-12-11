@@ -1,7 +1,7 @@
 // Classroom analytics for the assistant dashboard.
 // Turns raw guide acknowledgements, questions and the normalized tutorial plan
 // into per-student progress, per-step timing and a short class timeline.
-import { buildParts, partOf, type Part, type PartMark } from './parts.js';
+import { buildParts, partOf, DEFAULT_PART_GAP_SECONDS, type Part } from './parts.js';
 
 /** Default minutes on one step before a student counts as stuck. Assistants can change it per class. */
 export const DEFAULT_STUCK_MINUTES = 3;
@@ -25,8 +25,8 @@ type Student = {
 };
 export type ClassroomRaw = {
   now: number;
-  group: { promptLimit: number | null; askEnabled?: boolean; stuckMinutes?: number | null; partGapSeconds?: number | null; explainedSteps?: Record<string, number> };
-  recording: { recordingId: string; name: string; status: string; createdAt: number; process?: string; partMarks?: Record<string, PartMark>; splitPending?: number } | null;
+  group: { promptLimit: number | null; askEnabled?: boolean; stuckMinutes?: number | null; explainedSteps?: Record<string, number> };
+  recording: { recordingId: string; name: string; status: string; createdAt: number; process?: string } | null;
   students: Student[]; acks: Ack[]; questions: Question[]; announcements: { announcementId: string; text: string; at: number }[];
 };
 export type PlanStep = { stepId: string; seq: number; event: string; label: string; instruction: string; app: string; process?: string; title?: string; url?: string | null; timestamp?: number };
@@ -49,7 +49,7 @@ export type StepView = PlanStep & {
 };
 export type ClassroomView = {
   now: number;
-  recording: { recordingId: string; name: string; live: boolean; createdAt: number; steps: number; splitPending: boolean } | null;
+  recording: { recordingId: string; name: string; live: boolean; createdAt: number; steps: number } | null;
   summary: { active: number; averageProgress: number; done: number; caughtUp: number; onTrack: number; slow: number; stuck: number; idle: number;
     recentQuestions: number; fastestDoneMs: number | null; usualStepMs: number | null };
   bottleneck: { index: number; part: number; stuck: number; onStep: number; medianMs: number | null; usualMs: number | null } | null;
@@ -92,8 +92,8 @@ export function buildClassroom(raw: ClassroomRaw, plan: PlanStep[], rawSteps: { 
   const indexOf = planIndexer(plan, rawSteps);
   const total = plan.length;
   const live = raw.recording?.status === 'recording';
-  const partGapSeconds = raw.group.partGapSeconds ?? 60;
-  const parts = buildParts(plan.map(step => ({ ...step, label: step.label })), raw.recording?.partMarks ?? {}, partGapSeconds);
+  const partGapSeconds = DEFAULT_PART_GAP_SECONDS;
+  const parts = buildParts(plan, partGapSeconds);
   const acksByMember = new Map<string, Ack[]>();
   for (const ack of raw.acks) {
     if (!acksByMember.has(ack.memberId)) acksByMember.set(ack.memberId, []);
@@ -306,7 +306,7 @@ export function buildClassroom(raw: ClassroomRaw, plan: PlanStep[], rawSteps: { 
 
   return {
     now,
-    recording: raw.recording ? { recordingId: raw.recording.recordingId, name: raw.recording.name, live, createdAt: raw.recording.createdAt, steps: total, splitPending: Boolean(raw.recording.splitPending) } : null,
+    recording: raw.recording ? { recordingId: raw.recording.recordingId, name: raw.recording.name, live, createdAt: raw.recording.createdAt, steps: total } : null,
     summary: {
       active: active.length,
       averageProgress: active.length ? active.reduce((sum, s) => sum + s.progress, 0) / active.length : 0,

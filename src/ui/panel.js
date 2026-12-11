@@ -56,8 +56,6 @@ async function management(){
  $('management-status').textContent=(classroom.offline?'Offline - local cache':'Synced')+' / '+new Date(classroom.savedAt).toLocaleTimeString('en-US',{hour:'2-digit',minute:'2-digit'});
  const groupLimit=$('group-prompt-limit');
  if(!groupLimit.dataset.edited)groupLimit.value=classroom.group?.promptLimit??'';
- const gapField=$('part-gap');
- if(!gapField.dataset.edited)gapField.value=classroom.classroom?.thresholds?.partGapSeconds??60;
  const stuckField=$('stuck-minutes');
  if(!stuckField.dataset.edited)stuckField.value=classroom.classroom?.thresholds?.stuckMinutes??classroom.group?.stuckMinutes??'';
  const members=classroom.members.filter(m=>m.role==='student');
@@ -85,15 +83,6 @@ async function management(){
  $('session-summary').hidden=!currentState.lastExport;
  $('session-summary-text').textContent=currentState.uploaded+' actions / encrypted local archive';
 }
-$('part-gap').oninput=()=>{$('part-gap').dataset.edited='true';};
-$('part-gap-form').onsubmit=event=>{
- event.preventDefault();
- void act(async()=>{
-  await api.settings({partGapSeconds:Number($('part-gap').value)});
-  delete $('part-gap').dataset.edited;
-  await management();
- });
-};
 $('stuck-minutes').oninput=()=>{$('stuck-minutes').dataset.edited='true';};
 $('stuck-form').onsubmit=event=>{
  event.preventDefault();

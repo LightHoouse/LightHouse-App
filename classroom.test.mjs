@@ -53,7 +53,7 @@ test('parts split on app switch, new file and long pauses, but ignore quick deto
   {...st(7,'Figma','Login page – Figma'),timestamp:t0+7*5*sec+120*sec},st(8,'Figma','Login page – Figma'),
   st(9,'Figma','Dashboard – Figma'),st(10,'Figma','Dashboard – Figma'),
  ].map((s,i,all)=>({...s,timestamp:i===8?all[7].timestamp+5*sec:i>8?all[7].timestamp+(i-7)*5*sec:s.timestamp}));
- const parts=buildParts(steps,{},60);
+ const parts=buildParts(steps,60);
  assert.deepEqual(parts.map(p=>[p.start,p.end,p.reason]),[[0,1,'start'],[2,6,'app'],[7,8,'pause'],[9,10,'document']]);
  assert.equal(parts[0].name,'Chrome · figma.com');
  assert.equal(parts[1].name,'Figma · Login page');
@@ -61,27 +61,23 @@ test('parts split on app switch, new file and long pauses, but ignore quick deto
  assert.equal(documentOf({process:'excel',title:'Sales report - Excel'}),'Sales report');
 });
 
-test('assistant marks split, merge and rename parts',()=>{
+test('parts follow app switches without any assistant input',()=>{
  const steps=Array.from({length:6},(_,i)=>st(i,'EXCEL','Sales report - Excel'));
  assert.equal(buildParts(steps).length,1);
- const marks={[steps[3].stepId]:{split:true,name:'Pivot table'}};
- const split=buildParts(steps,marks);
- assert.deepEqual(split.map(p=>[p.start,p.end,p.name]),[[0,2,'Excel · Sales report'],[3,5,'Pivot table']]);
  const appSwitch=[...steps.slice(0,3),...Array.from({length:3},(_,i)=>st(i+3,'chrome','Docs - Google Chrome'))];
- assert.equal(buildParts(appSwitch).length,2);
- assert.equal(buildParts(appSwitch,{[appSwitch[3].stepId]:{merge:true}}).length,1);
+ assert.deepEqual(buildParts(appSwitch).map(p=>[p.start,p.end,p.reason]),[[0,2,'start'],[3,5,'app']]);
 });
 
 test('students who finished every recorded step while recording are caught up, not stuck',()=>{
- const livePlan=plan.map((s,i)=>({...s,timestamp:now-(10-i)*min}));
- const rows=[student('ahead',[[0,9],[0,8,1],[1,7],[1,6.5,1],[2,6],[2,5.5,1],[3,5],[3,4.5,1]]),student('waiting',[[0,9],[0,8.8,1],[1,8.5],[1,8.4,1]])];
- const view=buildClassroom({now,group:{promptLimit:null,partGapSeconds:300},recording:{recordingId:'r',name:'Live',status:'recording',createdAt:now-20*min},students:rows.map(r=>r.student),acks:rows.flatMap(r=>r.acks),questions:[],announcements:[]},livePlan,raw);
+ const livePlan=plan.map((s,i)=>({...s,timestamp:now-(10-i)*20_000}));
+ const rows=[student('ahead',[[0,3],[0,2.9,1],[1,2.8],[1,2.7,1],[2,2.6],[2,2.5,1],[3,2.4],[3,2.3,1]]),student('waiting',[[0,3.5],[0,3.4,1],[1,3.3],[1,3.2,1]])];
+ const view=buildClassroom({now,group:{promptLimit:null},recording:{recordingId:'r',name:'Live',status:'recording',createdAt:now-20*min},students:rows.map(r=>r.student),acks:rows.flatMap(r=>r.acks),questions:[],announcements:[]},livePlan,raw);
  const status=Object.fromEntries(view.students.map(s=>[s.memberId,s.status]));
  assert.equal(status.ahead,'caughtUp');
- // Step 3 was recorded 8 min ago, so the waiting student has spent 8 min on it, not 8.4.
+ // Step 3 was recorded 160 s ago, so the waiting student has spent 160 s on it, not 3.2 min.
  const waiting=view.students.find(s=>s.memberId==='waiting');
  assert.equal(waiting.current,2);
- assert.ok(Math.abs(waiting.sinceMs-8*min)<1000);
+ assert.ok(Math.abs(waiting.sinceMs-160_000)<1000);
  assert.equal(view.summary.caughtUp,1);
  assert.equal(view.parts.length,1);
  assert.equal(view.parts[0].live,true);
