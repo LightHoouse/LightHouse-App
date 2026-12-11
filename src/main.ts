@@ -12,6 +12,7 @@ import {verifyOutcome} from './outcome.js';
 import {inferActivatedTarget,matchStudentElement,buildStepInstruction,isMeaninglessCoarseClick,normalizeStepFlow,buildLaunchGuidance,browserPageMismatch,friendlyAppName} from './target-match.js';
 import {RecorderStore} from './recorder-store.js';
 import {placeChat,dockChatAway} from './chat-placement.js';
+import {redactDeep,redactText} from './redact.js';
 import {buildClassroom,type ClassroomRaw,type PlanStep} from './classroom.js';
 import {cursorTip,fitAround,placeGuideBuddy,pointAlongPath,pointInRect,toDip,type Point,type Rect} from './guide-geometry.js';
 import {fileURLToPath} from 'node:url';
@@ -19,7 +20,7 @@ import path from 'node:path';
 import {spawn,execFile,type ChildProcess} from 'node:child_process';
 import {promisify} from 'node:util';
 import {createInterface} from 'node:readline';
-import {readFileSync,existsSync,unlinkSync,mkdirSync,rmSync} from 'node:fs';
+import {readFileSync,readdirSync,existsSync,unlinkSync,mkdirSync,rmSync} from 'node:fs';
 const dir=path.dirname(fileURLToPath(import.meta.url));
 const apiBase=process.env.LIGHTHOUSE_BACKEND_URL||'https://lighthouse-be.yanzz.dev';
 const endpoint=new URL(apiBase);
@@ -210,7 +211,7 @@ async function startRecorder(){
  const picked=activeDisplayFilter();const recArgs=picked?['record-all',String(picked.bounds.x),String(picked.bounds.y),String(picked.bounds.width),String(picked.bounds.height)]:['record-all'];
  recordError='';recorder=spawn(nativePath(),recArgs,{windowsHide:true,stdio:['pipe','pipe','ignore']});const child=recorder;
  await new Promise<void>((resolve,reject)=>{let ready=false;const timer=setTimeout(()=>{child.kill();reject(new Error('Recorder did not respond.'));},10000);
- createInterface({input:child.stdout!}).on('line',line=>{try{const row=JSON.parse(line.replace(/^\uFEFF/,''));if(row.kind==='ready'){ready=true;clearTimeout(timer);recordActiveSince=performance.now();recording=true;update();resolve();}if(row.kind==='recording-scope'&&recorder===child){recordingScope=row.process?friendlyAppName(row.process):'Protected or unavailable window';update();}if(row.kind==='step'||row.kind==='enrichment'){const validated=portableStepSchema.safeParse({...row.step,enrichment:row.kind==='enrichment'});if(!validated.success){recordError='A recording action had invalid data and was skipped.';update();return;}const capturedEvent=validated.data;if(row.kind==='step'&&captured>=2000){void pause().catch(()=>{});recordError='Recording reached 2000 steps. Stop to save this lesson.';update();return;}enqueueStep(capturedEvent);mergeEvent(recordedEvents,capturedEvent);if(row.kind==='step'){captured++;lastEvent=row.step.event;lastAction={event:row.step.event,key:row.step.key||null,modifiers:row.step.modifiers||[],timestamp:row.step.timestamp||Date.now()};}scheduleRecorderSave();update();scheduleUpload();}if(row.kind==='error'){recordError=row.error;update();if(!ready){clearTimeout(timer);reject(new Error(row.error));}}}catch{recordError='Local storage failed. Recording paused.';void pause().catch(()=>{});update();}});
+ createInterface({input:child.stdout!}).on('line',line=>{try{const row=JSON.parse(line.replace(/^\uFEFF/,''));if(row.kind==='ready'){ready=true;clearTimeout(timer);recordActiveSince=performance.now();recording=true;update();resolve();}if(row.kind==='recording-scope'&&recorder===child){recordingScope=row.process?friendlyAppName(row.process):'Protected or unavailable window';update();}if(row.kind==='step'||row.kind==='enrichment'){const validated=portableStepSchema.safeParse({...row.step,enrichment:row.kind==='enrichment'});if(!validated.success){recordError='A recording action had invalid data and was skipped.';update();return;}const capturedEvent=redactDeep(validated.data);if(row.kind==='step'&&captured>=2000){void pause().catch(()=>{});recordError='Recording reached 2000 steps. Stop to save this lesson.';update();return;}enqueueStep(capturedEvent);mergeEvent(recordedEvents,capturedEvent);if(row.kind==='step'){captured++;lastEvent=row.step.event;lastAction={event:row.step.event,key:row.step.key||null,modifiers:row.step.modifiers||[],timestamp:row.step.timestamp||Date.now()};}scheduleRecorderSave();update();scheduleUpload();}if(row.kind==='error'){recordError=row.error;update();if(!ready){clearTimeout(timer);reject(new Error(row.error));}}}catch{recordError='Local storage failed. Recording paused.';void pause().catch(()=>{});update();}});
  child.on('error',()=>{clearTimeout(timer);reject(new Error('Windows recorder is unavailable.'));});child.on('exit',()=>{if(recorder===child){recorder=undefined;freezeRecording();if(ready)recordError='Recording paused. Click resume.';update();}if(!ready){clearTimeout(timer);reject(new Error('Recorder failed to start.'));}});
  });
 }
@@ -235,6 +236,24 @@ async function stop(saveArchive=true){
  try{await stopping;}finally{stopping=undefined;}
 }
 async function record(){if(session?.role!=='assistant')throw new Error('Only assistants can record.');if(recordingId)throw new Error('Stop the current recording first.');const name='Session '+new Date().toLocaleString('en-US',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});const r=await api('/v1/recordings',{name,process:'*'});recordingId=r.recordingId;recordElapsedMs=0;recordActiveSince=0;captured=uploaded=0;queue=[];recordedEvents=[];stopRequested=false;importing=false;rejectedSteps=0;sendFailures=0;nextUploadAt=0;await persistRecorder();await startRecorder();return state();}
+// Recordings saved before 0.3.35 were plain JSON. Re-encrypt them in place with the profile key.
+function encryptLegacyRecordings(){
+ try{
+  const directory=recordingsDirectory();
+  if(!existsSync(directory))return;
+  for(const name of readdirSync(directory)){
+   if(!name.toLowerCase().endsWith('.lighthouse'))continue;
+   const file=path.join(directory,name);
+   try{
+    const raw=readFileSync(file);
+    if(isProfileEncrypted(raw)||raw.length>maxArchiveBytes)continue;
+    const text=raw.toString('utf8');
+    if(JSON.parse(text)?.format!=='lighthouse-recording')continue;
+    writeAtomic(file,storage.encrypt(text));
+   }catch{}
+  }
+ }catch{}
+}
 function recordingsDirectory(){
  const folder=process.env.LIGHTHOUSE_RECORDINGS_DIR||path.join(app.getPath('userData'),'Recordings');
  mkdirSync(folder,{recursive:true});
@@ -634,7 +653,7 @@ async function guide(input:any){
   const visibleElements=Array.isArray(snapshot.elements)?snapshot.elements.slice(0,100).map((element:any)=>({automationId:typeof element?.automationId==='string'?element.automationId.slice(0,300):'',role:typeof element?.role==='string'?element.role.slice(0,80):'',name:typeof element?.name==='string'?element.name.slice(0,300):'',enabled:element?.enabled===true,selected:typeof element?.selected==='boolean'?element.selected:null,checkedValue:typeof element?.checkedValue==='boolean'?element.checkedValue:null,expanded:typeof element?.expanded==='boolean'?element.expanded:null,boundsNorm:Array.isArray(element?.boundsNorm)&&element.boundsNorm.length===4?element.boundsNorm:null})) : [];
   let afterSeq=input?.next?lastSeq:0;
   for(let skip=0;skip<6;skip++){
-   try{command=await guideStream({...(input?.next&&lastRecording?{recordingId:lastRecording}:{}),question:skip===0?question:'',history:conversation.slice(-8),...(lastStepId?{currentStepId:lastStepId}:{}),afterSeq,visibleNames:snapshot.visibleNames||[],visibleElements,activeProcess:context?.process||''},skip===0&&typeof input?.requestId==='string'?input.requestId.slice(0,80):'',requestAbort.signal);}
+   try{command=await guideStream({...(input?.next&&lastRecording?{recordingId:lastRecording}:{}),question:skip===0?question:'',history:conversation.slice(-8),...(lastStepId?{currentStepId:lastStepId}:{}),afterSeq,visibleNames:(snapshot.visibleNames||[]).map((name:unknown)=>typeof name==='string'?redactText(name):''),visibleElements:redactDeep(visibleElements),activeProcess:context?.process||''},skip===0&&typeof input?.requestId==='string'?input.requestId.slice(0,80):'',requestAbort.signal);}
    catch(error){if(requestAbort.signal.aborted||requestVersion!==guideVersion)throw new Error('Question cancelled.');throw error;}
    if(requestVersion!==guideVersion||requestAbort.signal.aborted){throw new Error('Question cancelled.');}
    if(!input?.next||command.done||!command.step||!isMeaninglessCoarseClick(command.step,inferActivatedTarget(command.step)))break;
@@ -718,7 +737,7 @@ async function guide(input:any){
  return {message:command.explanation||clearSay,instruction:clearSay,resolved:Boolean(resolution.resolved),canContinue:!resolution.resolved,reason:resolution.reason||'',event:command.step.event,shortcut:[...(command.step.modifiers||[]),command.step.key||''].filter(Boolean).join(' + '),source:command.source,seq:command.step.seq,total:command.total};
 }
 app.whenReady().then(async()=>{
- storage=localCrypto(app.getPath('userData'),nativePath());
+ storage=localCrypto(app.getPath('userData'),nativePath());encryptLegacyRecordings();
  const profile=app.getPath('userData');
  const encryptedDevice=path.join(profile,'device-id.enc');
  const legacyDevice=path.join(profile,'device-id');
