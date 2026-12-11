@@ -194,6 +194,8 @@ test('portable session, local management, shortcuts and native drag/scroll guida
   const encrypted=readFileSync(archive);
   expect(encrypted.subarray(0,3).toString()).toBe('LH2');
   const file=JSON.parse(profileCrypto.decrypt(encrypted));expect(file.format).toBe('lighthouse-recording');expect(file.steps.map(s=>s.event)).toEqual(['dragDrop','scroll']);expect(file.steps[0].motion.points.length).toBeGreaterThan(2);expect(file.steps[0].motion.start[0]).toBeCloseTo(.25,1);
+  // Stop opens Manage class; the assistant panel must not cover the student's practice window.
+  await owner.panel.evaluate(()=>window.lighthouse.hidePanel());
   const mixedDpi=process.env.LIGHTHOUSE_TEST_MIXED_DPI==='1';
   if(mixedDpi){
    const desktop=await student.application.evaluate(({screen})=>{

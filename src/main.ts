@@ -30,7 +30,7 @@ const displayNameSchema=z.string().trim().min(1).max(120);
 const limitSchema=z.number().int().min(0).max(1000).nullable();
 const createGroupSchema=z.object({name:displayNameSchema,groupName:displayNameSchema.optional(),promptLimit:limitSchema.optional()}).strict();
 const joinGroupSchema=z.object({name:displayNameSchema,code:z.string().trim().toUpperCase().regex(/^[A-Z0-9]{8}$/)}).strict();
-const classroomSettingsSchema=z.object({askEnabled:z.boolean().optional(),promptLimit:limitSchema.optional()}).strict();
+const classroomSettingsSchema=z.object({askEnabled:z.boolean().optional(),promptLimit:limitSchema.optional(),stuckMinutes:z.number().int().min(1).max(60).optional()}).strict();
 const overrideLimitSchema=z.object({memberId:z.string().uuid(),promptLimit:limitSchema}).strict();
 type Session={token:string;role:string;group:{groupId:string;name:string;code:string}};
 type WindowInfo={handle:string;title:string;process:string};
@@ -153,7 +153,7 @@ async function openOfficialUpdate(){
  await shell.openExternal('https://github.com/LightHoouse/LightHouse-App/releases/latest');
  return {openedBrowser:true};
 }
-function update(){for(const w of [panel,toolbar,chat])if(w&&!w.isDestroyed())w.webContents.send('lab:state',state());}
+function update(){for(const w of [panel,toolbar,chat])if(w&&!w.isDestroyed())w.webContents.send('lab:state',state());sendIsland();}
 function setChatPassThrough(pass:boolean){if(!chat||chat.isDestroyed())return;try{chat.setIgnoreMouseEvents(pass,{forward:true});}catch{chat.setIgnoreMouseEvents(pass);}}
 function hideGuide(keepSession=false){gesturePath=undefined;activeGuideGeometry=undefined;guideStatus='dismissed';guidePoint=undefined;buddyBubble=undefined;buddyFlip='';sendBuddyBubble();if(!keepSession){inGuideSession=false;guideAvoidRect=undefined;setChatPassThrough(false);}const observer=guideWatcher;guideWatcher=undefined;observer?.kill();hideDragMarkers();}
 function hideChat(){guideVersion++;guideAbort?.abort();if(chat&&!chat.isDestroyed())chat.hide();hideGuide();if(!quitting&&session?.role==='student'&&panel&&!panel.isDestroyed()&&!panel.isVisible()&&buddy&&!buddy.isDestroyed())buddy.showInactive();}
@@ -423,12 +423,112 @@ async function toggleHelp(){
  const result=await api('/v1/help',{cancel:helpRequested});
  helpRequested=result.requested;
  await ensureChatOpen();
- chatNotice(helpRequested?'Your assistant has been notified. Keep working, they will come to you.':'Help request cancelled.','notice');
+ chatNotice(helpRequested?'Your lab assistant has been asked to come to your desk. Keep trying while you wait.':'You cancelled the request for your assistant.','notice');
  update();
 }
 function nextStepShortcut(){
  if(session?.role!=='student')return;
  void ensureChatOpen().then(()=>chat.webContents.send('chat:remote-guide',{}));
+}
+// Status island: a notch at the top of the primary display. Collapsed it shows
+// one line of live status; on hover it expands with class or student details.
+const islandSize={collapsed:{width:230,height:34},expanded:{width:500,height:290}};
+let island:BrowserWindow|undefined,islandEnabled=true,islandOpen=false,islandHoverTimer:ReturnType<typeof setTimeout>|undefined;
+let islandClass:any=null,islandStudent:{prompt:{used:number;limit:number|null}|null;askEnabled:boolean}|null=null,islandFetchedAt=0,islandBusy=false;
+function islandPrefFile(){return path.join(app.getPath('userData'),'island.json');}
+function islandBounds(open:boolean){
+ const display=screen.getPrimaryDisplay().bounds,size=open?islandSize.expanded:islandSize.collapsed;
+ return {x:Math.round(display.x+(display.width-size.width)/2),y:display.y,width:size.width,height:size.height};
+}
+function islandShouldShow(){return islandEnabled&&Boolean(session)&&!quitting;}
+function recordToggle(){return (recording?pause():recordingId?(stopRequested?Promise.reject(new Error('Session is finishing.')):startRecorder()):record()).catch(e=>{recordError=e.message;update();});}
+function islandPayload(){
+ if(!session)return null;
+ const plan=cachedPlan&&cachedPlan.recordingId===lastRecording?cachedPlan:undefined;
+ return {
+  role:session.role,group:{name:session.group.name},size:islandSize.collapsed,
+  keys:{ask:keyLabel('Alt+L'),next:keyLabel('Alt+Shift+N'),help:keyLabel('Alt+Shift+H'),dashboard:keyLabel('Alt+Shift+M'),map:keyLabel('Alt+Shift+P'),record:keyLabel('Alt+Shift+R'),stop:keyLabel('Alt+Shift+S')},
+  recording:session.role==='assistant'&&recordingId?{active:true,paused:!recording,elapsedMs:elapsedRecording(),captured}:null,
+  class:session.role==='assistant'?islandClass:null,
+  student:session.role==='student'?{
+   step:plan&&plan.steps.length?{current:Math.min(plan.steps.length,Math.max(1,plan.index+1)),total:plan.steps.length}:null,
+   guiding:Boolean(guidePoint),helpRequested,askEnabled:islandStudent?.askEnabled!==false,prompt:islandStudent?.prompt??null,
+   instruction:buddyBubble?.text??'',
+   lastQuestion:[...conversation].reverse().find(turn=>turn.role==='user')?.content?.slice(0,140)??'',
+  }:null,
+ };
+}
+function sendIsland(){if(island&&!island.isDestroyed()&&island.isVisible())island.webContents.send('island:data',islandPayload());}
+function syncIsland(){
+ if(!island||island.isDestroyed())return;
+ if(!islandShouldShow()){islandOpen=false;island.hide();return;}
+ island.setBounds(islandBounds(islandOpen));
+ island.setAlwaysOnTop(true,'screen-saver');
+ if(!island.isVisible())island.showInactive();
+ sendIsland();
+}
+function setIslandHover(hovering:boolean){
+ if(islandHoverTimer)clearTimeout(islandHoverTimer);
+ islandHoverTimer=setTimeout(()=>{
+  islandHoverTimer=undefined;
+  if(!island||island.isDestroyed()||hovering===islandOpen||!islandShouldShow())return;
+  islandOpen=hovering;
+  if(hovering){
+   island.setBounds(islandBounds(true));
+   island.webContents.send('island:mode',{open:true});
+   void refreshIsland(true);
+  }else{
+   island.webContents.send('island:mode',{open:false});
+   setTimeout(()=>{if(!islandOpen&&island&&!island.isDestroyed())island.setBounds(islandBounds(false));},240);
+  }
+ },hovering?90:320);
+}
+async function refreshIsland(force=false){
+ if(!islandShouldShow()||islandBusy)return;
+ if(!force&&Date.now()-islandFetchedAt<(islandOpen?5000:15000))return;
+ islandBusy=true;const owner=session!;
+ try{
+  if(owner.role==='assistant'){
+   const view=await classroomView();
+   if(session!==owner)return;
+   islandClass=view.recording?{
+    recordingName:view.recording.name,live:view.recording.live,summary:view.summary,perStep:view.perStep,doneCount:view.doneCount,stuckMinutes:view.thresholds.stuckMinutes,
+    bottleneck:view.bottleneck?{index:view.bottleneck.index,label:view.steps[view.bottleneck.index]?.label??'',stuck:view.bottleneck.stuck}:null,
+    needsHelp:view.students.filter(s=>!s.left&&s.status==='stuck').slice(0,4).map(s=>({memberId:s.memberId,name:s.name,step:s.current+1,stepLabel:view.steps[s.current]?.label??'',sinceMs:s.sinceMs,help:Boolean(s.helpRequestedAt),reason:s.reasons[0]?.text??''})),
+    questions:view.questions.slice(0,3).map(q=>({name:q.name,text:q.text,at:q.at,step:q.askedOnStep===null?null:q.askedOnStep+1,app:q.app,mode:q.mode})),
+    limits:view.limits,steps:view.steps.length,stepLabels:view.steps.map(step=>step.label),
+   }:{recordingName:'',summary:view.summary,perStep:[],doneCount:0,stuckMinutes:view.thresholds.stuckMinutes,bottleneck:null,needsHelp:[],questions:[],limits:view.limits,steps:0};
+  }else{
+   const group=await api('/v1/group');
+   if(session!==owner)return;
+   islandStudent={prompt:group.promptUsage??null,askEnabled:group.group?.askEnabled!==false};
+  }
+  islandFetchedAt=Date.now();
+  sendIsland();
+ }catch{}finally{islandBusy=false;}
+}
+function setIslandEnabled(enabled:boolean){
+ islandEnabled=enabled;
+ writeAtomic(islandPrefFile(),JSON.stringify({enabled}));
+ syncIsland();
+ if(enabled)void refreshIsland(true);
+ return {enabled};
+}
+function islandAction(input:any){
+ const command=typeof input?.command==='string'?input.command:'';
+ if(session?.role==='assistant'){
+  if(command==='dashboard')return showManagement();
+  if(command==='progress-map'){showPanel();panel.webContents.send('lab:progress-map');return;}
+  if(command==='student'&&typeof input.memberId==='string'&&/^[0-9a-f-]{36}$/i.test(input.memberId)){showPanel();panel.webContents.send('lab:open-student',input.memberId);return;}
+  if(command==='record-toggle')return void recordToggle();
+  if(command==='record-stop')return void stop().then(showManagement).catch(e=>{recordError=e.message;update();});
+ }
+ if(session?.role==='student'){
+  if(command==='ask')return void openChat().catch(error=>{chatError=error.message;update();});
+  if(command==='next')return nextStepShortcut();
+  if(command==='help')return void toggleHelp().catch(error=>{chatError=error.message;update();});
+ }
+ throw new Error('Unknown island action.');
 }
 function keyLabel(key:string){return (process.platform==='darwin'?key.replaceAll('Alt','Option'):key).replaceAll('+',' + ');}
 function scrollChat(direction:'up'|'down'){
@@ -440,16 +540,17 @@ function setupShortcuts(){
  register('Alt+G','Open group / manage class',showPanel);
  register('Alt+H','Hide panel and helper',()=>{panel.hide();hideChat();});
  register('Alt+Shift+K','View shortcuts',()=>{showPanel();panel.webContents.send('lab:shortcuts');});
+ register('Alt+Shift+I','Show / hide status island',()=>{setIslandEnabled(!islandEnabled);});
  if(session?.role==='assistant'){
   register('Alt+Shift+M','Open class dashboard',showManagement);
   register('Alt+Shift+P','Open progress map',()=>{showPanel();panel.webContents.send('lab:progress-map');});
  }
  if(session?.role==='student'){
   register('Alt+Shift+N','Continue to the next step',nextStepShortcut);
-  register('Alt+Shift+H','Ask the assistant to come over',()=>{void toggleHelp().catch(error=>{chatError=error.message;update();});});
+  register('Alt+Shift+H','Ask the assistant to come to your desk',()=>{void toggleHelp().catch(error=>{chatError=error.message;update();});});
  }
  if(session?.role==='assistant'){
-  register('Alt+Shift+R','Start / pause / resume recording',()=>{void (recording?pause():recordingId?(stopRequested?Promise.reject(new Error('Session is finishing.')):startRecorder()):record()).catch(e=>{recordError=e.message;update();});});
+  register('Alt+Shift+R','Start / pause / resume recording',()=>{void recordToggle();});
   register('Alt+Shift+S','Stop and save recording',()=>{void stop().then(showManagement).catch(e=>{recordError=e.message;update();});});
   register('Alt+Shift+O','Open recordings folder',()=>{void shell.openPath(recordingsDirectory());});
  }
@@ -479,7 +580,7 @@ async function openChat(capturedContext?:WindowInfo){
  chat.webContents.send('chat:open',{context:studentContext?.process||'Desktop'});chat.show();forceFocusChat();chat.webContents.send('chat:open',{context:studentContext?.process||'Desktop'});setTimeout(()=>{forceFocusChat();},80);update();
 }
 function syncRole(){
- scheduleBuddy();inboxSince=0;helpRequested=false;
+ scheduleBuddy();inboxSince=0;helpRequested=false;islandClass=null;islandStudent=null;islandFetchedAt=0;syncIsland();void refreshIsland(true);
  globalShortcut.unregisterAll();shortcutHelper?.kill();shortcutHelper=undefined;hotkey=false;
  if(session?.role==='student'){
   if(process.platform!=='win32'&&globalShortcut.register('Alt+L',()=>{if(Date.now()-hotkeyAt<400)return;hotkeyAt=Date.now();void openChat().catch(error=>{chatError=error.message;update();});})){hotkey=true;}else{
@@ -753,14 +854,17 @@ app.whenReady().then(async()=>{
  try{const saved=journal.load();if(saved&&session?.role==='assistant'&&saved.groupId===session.group.groupId){recordingId=saved.recordingId;queue=saved.queue;recordedEvents=saved.events||saved.queue.filter((e:any)=>!e.enrichment);captured=saved.captured;uploaded=saved.uploaded;recordElapsedMs=saved.elapsedMs;stopRequested=saved.stopRequested;importing=saved.importing===true;if(recordingId)recordError='Recording recovered. Resume when ready.';}}catch{recordError='Local recording could not be read.';}
  try{const value=JSON.parse(readFileSync(path.join(app.getPath('userData'),'cursor.json'),'utf8'));if(/^#[0-9a-fA-F]{6}$/.test(value.color)&&['arrow','triangle','diamond'].includes(value.shape))cursorAppearance=value;}catch{}
  const shared={icon:path.join(dir,'ui/logo-mark.png'),frame:false,show:false,webPreferences};
- panel=new BrowserWindow({...shared,width:500,height:640,resizable:false,backgroundColor:'#f7f8fa'});
+ panel=new BrowserWindow({...shared,width:520,height:700,minWidth:460,minHeight:560,resizable:true,maximizable:true,minimizable:true,backgroundColor:'#f7f8fa'});
+ panel.on('maximize',()=>panel.webContents.send('lab:window-state',{maximized:true}));panel.on('unmaximize',()=>panel.webContents.send('lab:window-state',{maximized:false}));
  toolbar=new BrowserWindow({...shared,width:400,height:76,resizable:false,transparent:true,alwaysOnTop:true,skipTaskbar:true});
  chat=new BrowserWindow({...shared,width:380,height:430,resizable:false,transparent:true,alwaysOnTop:true,skipTaskbar:true});chat.on('blur',()=>{if(chat&&!chat.isDestroyed()&&chat.isVisible()&&chatSize.expanded){chat.setAlwaysOnTop(true,'screen-saver');}});
  const markerOptions={...shared,width:100,height:50,transparent:true,alwaysOnTop:true,focusable:false,skipTaskbar:true};
  marker=new BrowserWindow(markerOptions);marker.setIgnoreMouseEvents(true);
  endMarker=new BrowserWindow(markerOptions);endMarker.setIgnoreMouseEvents(true);
+ island=new BrowserWindow({...shared,...islandBounds(false),transparent:true,alwaysOnTop:true,focusable:false,skipTaskbar:true,resizable:false,hasShadow:false});
+ try{const value=JSON.parse(readFileSync(islandPrefFile(),'utf8'));if(typeof value.enabled==='boolean')islandEnabled=value.enabled;}catch{}
  buddy=new BrowserWindow({...shared,width:44,height:44,transparent:true,alwaysOnTop:true,focusable:false,skipTaskbar:true});buddy.setIgnoreMouseEvents(true);buddy.setAlwaysOnTop(true,'screen-saver');
- [panel,toolbar,chat,marker,endMarker,buddy].forEach(secure);
+ [panel,toolbar,chat,marker,endMarker,buddy,island].forEach(secure);
  for(const w of [panel,toolbar,chat])w.on('close',e=>{if(!quitting){e.preventDefault();w.hide();}});
  const handle=(name:string,allowed:()=>BrowserWindow[],fn:(input:any)=>unknown)=>ipcMain.handle(name,async(e,input)=>{if(!allowed().some(w=>w.webContents===e.sender)||e.senderFrame!==e.sender.mainFrame)throw new Error('Invalid sender');return fn(input);});
  const all=()=>[panel,toolbar,chat],manage=()=>[panel,toolbar];
@@ -788,17 +892,17 @@ app.whenReady().then(async()=>{
  handle('lab:resume',()=>[toolbar],async()=>{if(stopRequested)throw new Error('Session is finishing. Waiting for sync.');if(!recordingId||recording)throw new Error('No paused recording.');await startRecorder();return state();});
  handle('lab:stop',()=>[toolbar],async()=>{await stop();showManagement();return state();});
  handle('lab:chat-size',()=>[chat],input=>sizeChat(input?.expanded===true,Number.isFinite(input?.width)?input.width:116,Number.isFinite(input?.height)?input.height:180));
- handle('lab:guide',()=>[chat],guide);handle('lab:open-chat',()=>[panel],()=>openChat());handle('lab:hide-chat',()=>[chat],hideChat);
+ handle('lab:window',()=>[panel],input=>{const action=input?.action;if(action==='minimize')panel.minimize();else if(action==='maximize'){if(panel.isMaximized())panel.unmaximize();else panel.maximize();}else if(action==='close')panel.hide();return {maximized:panel.isMaximized()};});handle('lab:island-hover',()=>[island!],hovering=>{setIslandHover(hovering===true);});handle('lab:island-action',()=>[island!],islandAction);handle('lab:island-pref',()=>[panel],input=>typeof input?.enabled==='boolean'?setIslandEnabled(input.enabled):{enabled:islandEnabled});handle('lab:guide',()=>[chat],guide);handle('lab:open-chat',()=>[panel],()=>openChat());handle('lab:hide-chat',()=>[chat],hideChat);
  handle('lab:show-panel',all,showPanel);handle('lab:hide-panel',()=>[panel],()=>panel.hide());handle('lab:quit',manage,quit);
- await Promise.all([panel.loadFile(path.join(dir,'ui/panel.html')),toolbar.loadFile(path.join(dir,'ui/toolbar.html')),chat.loadFile(path.join(dir,'ui/chat.html')),marker.loadFile(path.join(dir,'ui/marker.html')),endMarker.loadFile(path.join(dir,'ui/marker.html')),buddy.loadFile(path.join(dir,'ui/buddy.html'))]);
- const work=screen.getPrimaryDisplay().workArea;toolbar.setPosition(Math.round(work.x+(work.width-400)/2),work.y+18);
+ await Promise.all([panel.loadFile(path.join(dir,'ui/panel.html')),toolbar.loadFile(path.join(dir,'ui/toolbar.html')),chat.loadFile(path.join(dir,'ui/chat.html')),marker.loadFile(path.join(dir,'ui/marker.html')),endMarker.loadFile(path.join(dir,'ui/marker.html')),buddy.loadFile(path.join(dir,'ui/buddy.html')),island.loadFile(path.join(dir,'ui/island.html'))]);
+ const work=screen.getPrimaryDisplay().workArea;toolbar.setPosition(Math.round(work.x+(work.width-400)/2),Math.max(work.y+18,screen.getPrimaryDisplay().bounds.y+islandSize.collapsed.height+12));
  tray=new Tray(nativeImage.createFromPath(path.join(dir,'ui/tray.png')));tray.on('click',()=>{if(session?.role==='assistant')toolbar.show();else showPanel();});
- screen.on('display-metrics-changed',refreshGuideDisplays);
+ screen.on('display-metrics-changed',()=>{refreshGuideDisplays();syncIsland();});screen.on('display-added',syncIsland);screen.on('display-removed',syncIsland);
  screen.on('display-added',refreshGuideDisplays);
  screen.on('display-removed',refreshGuideDisplays);
  syncRole();
  const openedFile=fileArgument(process.argv);if(openedFile)void previewRecording(openedFile).catch(e=>dialog.showErrorBox('Unable to open recording',e.message));
- setInterval(()=>{if(session?.role==='assistant')void management().catch(()=>{});},30000).unref();setInterval(()=>{void pollInbox();},8000).unref();
+ setInterval(()=>{if(session?.role==='assistant')void management().catch(()=>{});},30000).unref();setInterval(()=>{void pollInbox();},8000).unref();setInterval(()=>{void refreshIsland();},5000).unref();
  setInterval(()=>{if(recordingId&&!upload&&!permanentSyncError&&Date.now()>=nextUploadAt){if(stopRequested)void stop().catch(()=>{});else if(queue.length)void flush().catch(()=>{});}},5000).unref();
 });
 let buddyTimer:ReturnType<typeof setTimeout>|undefined;

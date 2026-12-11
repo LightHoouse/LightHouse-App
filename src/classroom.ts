@@ -2,14 +2,21 @@
 // Turns raw guide acknowledgements, questions and the normalized tutorial plan
 // into per-student progress, per-step timing and a short class timeline.
 
-export const STUCK_MS = 3 * 60_000;
-export const SLOW_MS = 2 * 60_000;
+/** Default minutes on one step before a student counts as stuck. Assistants can change it per class. */
+export const DEFAULT_STUCK_MINUTES = 3;
+export function thresholdsFor(stuckMinutes?: number | null) {
+  const minutes = Number.isInteger(stuckMinutes) && stuckMinutes! >= 1 && stuckMinutes! <= 60 ? stuckMinutes! : DEFAULT_STUCK_MINUTES;
+  const stuckMs = minutes * 60_000;
+  return { stuckMs, slowMs: Math.round(stuckMs * 2 / 3) };
+}
 
 export type StudentStatus = 'done' | 'onTrack' | 'slow' | 'stuck' | 'idle';
 export type Cell = 'done' | 'onTrack' | 'slow' | 'stuck' | 'todo';
 
 type Ack = { memberId: string; stepId: string; at: number; resolved?: boolean; interaction?: string; blockedBy?: string };
-type Question = { memberId: string; name?: string; stepId?: string | null; question: string; answer?: string | null; answerMode?: string; at: number };
+type Question = { memberId: string; name?: string; stepId?: string | null; contextStepId?: string | null; activeProcess?: string | null; question: string; answer?: string | null; answerMode?: string; source?: string; at: number; answeredAt?: number };
+export type QuestionView = { memberId: string; name: string; text: string; at: number; askedOnStep: number | null; pointedToStep: number | null; app: string; mode: 'guide' | 'explain' | 'clarify' | 'unanswered'; answer: string | null };
+export type StuckReason = { kind: 'time' | 'blocked' | 'help' | 'questions'; text: string };
 type Student = {
   memberId: string; name: string; device?: { localIps?: string[] } | null; peerIp?: string | null; joinedAt?: number; leftAt?: number;
   promptsUsed?: number; promptLimitOverride?: number; guideProgress?: { stepId?: string; seq?: number; state?: string; reason?: string | null; at?: number } | null;
@@ -17,7 +24,7 @@ type Student = {
 };
 export type ClassroomRaw = {
   now: number;
-  group: { promptLimit: number | null; explainedSteps?: Record<string, number> };
+  group: { promptLimit: number | null; askEnabled?: boolean; stuckMinutes?: number | null; explainedSteps?: Record<string, number> };
   recording: { recordingId: string; name: string; status: string; createdAt: number; process?: string } | null;
   students: Student[]; acks: Ack[]; questions: Question[]; announcements: { announcementId: string; text: string; at: number }[];
 };
@@ -29,6 +36,7 @@ export type StudentView = {
   current: number; completed: number; progress: number; sinceMs: number | null; lastActivity: number | null;
   stepTimes: (number | null)[]; cells: Cell[]; questions: number; promptsUsed: number; promptLimit: number | null;
   helpRequestedAt: number | null; helpedAt: number | null; comingAt: number | null; history: HistoryItem[];
+  reasons: StuckReason[]; questionsHere: number; recentQuestions: QuestionView[];
 };
 export type StepView = PlanStep & {
   index: number; medianMs: number | null; onStep: number; stuck: number; slow: number; questions: number;
@@ -45,8 +53,10 @@ export type ClassroomView = {
   doneCount: number;
   steps: StepView[]; students: StudentView[];
   timeline: { at: number; stuck: number; done: number; questions: number }[];
+  questions: QuestionView[];
+  limits: { groupLimit: number | null; askEnabled: boolean; used: number; atLimit: number; nearLimit: number; unlimited: number; top: { memberId: string; name: string; used: number; limit: number | null }[] };
   announcements: { announcementId: string; text: string; at: number }[];
-  thresholds: { stuckMs: number; slowMs: number };
+  thresholds: { stuckMs: number; slowMs: number; stuckMinutes: number };
 };
 
 export function median(values: number[]): number | null {
@@ -73,6 +83,7 @@ const normalizeQuestion = (text: string) => text.toLowerCase().replace(/[^\p{L}\
 
 export function buildClassroom(raw: ClassroomRaw, plan: PlanStep[], rawSteps: { stepId: string; seq: number }[]): ClassroomView {
   const now = raw.now;
+  const { stuckMs: STUCK_MS, slowMs: SLOW_MS } = thresholdsFor(raw.group.stuckMinutes);
   const indexOf = planIndexer(plan, rawSteps);
   const total = plan.length;
   const acksByMember = new Map<string, Ack[]>();
@@ -80,6 +91,13 @@ export function buildClassroom(raw: ClassroomRaw, plan: PlanStep[], rawSteps: { 
     if (!acksByMember.has(ack.memberId)) acksByMember.set(ack.memberId, []);
     acksByMember.get(ack.memberId)!.push(ack);
   }
+  const appName = (process?: string | null) => (process || '').replace(/\.exe$/i, '');
+  const toQuestionView = (q: Question): QuestionView => {
+    const asked = indexOf(q.contextStepId ?? null), pointed = indexOf(q.stepId ?? null);
+    const mode = q.answerMode === 'guide' || q.answerMode === 'explain' || q.answerMode === 'clarify' ? q.answerMode : 'unanswered';
+    return { memberId: q.memberId, name: q.name ?? '', text: q.question, at: q.at, askedOnStep: asked >= 0 ? asked : null, pointedToStep: pointed >= 0 ? pointed : null, app: appName(q.activeProcess) || (pointed >= 0 ? plan[pointed].app : ''), mode: q.answer || mode !== 'unanswered' ? mode : 'unanswered', answer: q.answer ?? null };
+  };
+  const questionStep = (q: Question) => { const asked = indexOf(q.contextStepId ?? null); return asked >= 0 ? asked : indexOf(q.stepId ?? null); };
   const questionsByMember = new Map<string, Question[]>();
   for (const q of raw.questions) {
     if (!questionsByMember.has(q.memberId)) questionsByMember.set(q.memberId, []);
@@ -126,6 +144,17 @@ export function buildClassroom(raw: ClassroomRaw, plan: PlanStep[], rawSteps: { 
     else if ((sinceMs ?? 0) >= SLOW_MS) status = 'slow';
     else status = 'onTrack';
     if (left && status !== 'done') status = 'idle';
+    const blockedText: Record<string, string> = { app: 'The app from the tutorial is not open on their PC', page: 'Their browser is on a different page', target: 'Lighthouse could not find the button on their screen', lost: 'The button moved or disappeared before they clicked it' };
+    const memberQuestions = questionsByMember.get(student.memberId) ?? [];
+    const questionsHere = current >= 0 ? memberQuestions.filter(q => questionStep(q) === current).length : 0;
+    const reasons: StuckReason[] = [];
+    if (status !== 'done' && status !== 'idle') {
+      if ((sinceMs ?? 0) >= STUCK_MS) reasons.push({ kind: 'time', text: `No progress for ${Math.floor((sinceMs ?? 0) / 60000)} min (limit ${STUCK_MS / 60000} min)` });
+      else if ((sinceMs ?? 0) >= SLOW_MS) reasons.push({ kind: 'time', text: `On this step for ${Math.floor((sinceMs ?? 0) / 60000)} min, slower than the ${Math.round(SLOW_MS / 60000)} min warning` });
+      if (blocked) reasons.push({ kind: 'blocked', text: blockedText[blocked] ?? 'The guide could not continue on their screen' });
+      if (student.helpRequestedAt) reasons.push({ kind: 'help', text: 'Asked you to come to their desk' });
+      if (questionsHere >= 2) reasons.push({ kind: 'questions', text: `Asked ${questionsHere} questions on this step` });
+    }
 
     const cells: Cell[] = plan.map((_, i) => {
       if (done || completed[i] !== null && i !== current) return 'done';
@@ -140,7 +169,7 @@ export function buildClassroom(raw: ClassroomRaw, plan: PlanStep[], rawSteps: { 
     if (student.joinedAt) history.push({ at: student.joinedAt, kind: 'started', title: 'Joined the class' });
     entered.forEach((at, i) => { if (at !== null) history.push({ at, kind: 'entered', title: `Entered Step ${i + 1}`, detail: plan[i].label }); });
     for (const q of questions) {
-      const index = indexOf(q.stepId);
+      const index = questionStep(q);
       history.push({ at: q.at, kind: 'question', title: index >= 0 ? `Asked on Step ${index + 1}` : 'Asked a question', detail: q.question });
     }
     if (student.helpRequestedAt) history.push({ at: student.helpRequestedAt, kind: 'help', title: 'Asked for the assistant' });
@@ -158,6 +187,7 @@ export function buildClassroom(raw: ClassroomRaw, plan: PlanStep[], rawSteps: { 
       promptLimit: student.promptLimitOverride ?? raw.group.promptLimit ?? null,
       helpRequestedAt: student.helpRequestedAt ?? null, helpedAt: student.helpedAt ?? null, comingAt: student.assistantComingAt ?? null,
       history: history.slice(0, 40),
+      reasons, questionsHere, recentQuestions: memberQuestions.slice().sort((a, b) => b.at - a.at).slice(0, 20).map(toQuestionView),
     };
   });
 
@@ -165,7 +195,7 @@ export function buildClassroom(raw: ClassroomRaw, plan: PlanStep[], rawSteps: { 
   const count = (status: StudentStatus) => active.filter(s => s.status === status).length;
   const questionsByStep = new Map<number, Question[]>();
   for (const q of raw.questions) {
-    const index = indexOf(q.stepId);
+    const index = questionStep(q);
     if (index < 0) continue;
     if (!questionsByStep.has(index)) questionsByStep.set(index, []);
     questionsByStep.get(index)!.push(q);
@@ -257,8 +287,20 @@ export function buildClassroom(raw: ClassroomRaw, plan: PlanStep[], rawSteps: { 
     steps,
     students: students.sort((a, b) => rank(a) - rank(b) || (b.sinceMs ?? 0) - (a.sinceMs ?? 0)),
     timeline,
+    questions: raw.questions.slice().sort((a, b) => b.at - a.at).slice(0, 50).map(toQuestionView),
+    limits: (() => {
+      const counted = active.map(s => ({ memberId: s.memberId, name: s.name, used: s.promptsUsed, limit: s.promptLimit }));
+      return {
+        groupLimit: raw.group.promptLimit ?? null, askEnabled: raw.group.askEnabled !== false,
+        used: counted.reduce((sum, s) => sum + s.used, 0),
+        atLimit: counted.filter(s => s.limit !== null && s.used >= s.limit).length,
+        nearLimit: counted.filter(s => s.limit !== null && s.used < s.limit && s.limit - s.used <= Math.max(1, Math.ceil(s.limit * 0.25))).length,
+        unlimited: counted.filter(s => s.limit === null).length,
+        top: counted.slice().sort((a, b) => b.used - a.used).slice(0, 5),
+      };
+    })(),
     announcements: raw.announcements,
-    thresholds: { stuckMs: STUCK_MS, slowMs: SLOW_MS },
+    thresholds: { stuckMs: STUCK_MS, slowMs: SLOW_MS, stuckMinutes: STUCK_MS / 60_000 },
   };
 }
 
