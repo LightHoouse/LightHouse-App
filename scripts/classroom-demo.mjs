@@ -26,6 +26,9 @@ const env={...process.env,LIGHTHOUSE_PROFILE_DIR:profile,LIGHTHOUSE_RECORDINGS_D
 const application=await electron.launch({args:[path.resolve('.')],env});
 let panel;for(let i=0;i<100&&!panel;i++){panel=application.windows().find(p=>p.url().endsWith('/panel.html'));if(!panel)await new Promise(r=>setTimeout(r,100));}
 try{
+ await panel.evaluate(()=>document.fonts.ready);
+ await application.evaluate(({BrowserWindow})=>{for(const w of BrowserWindow.getAllWindows())if(w.webContents.getURL().endsWith('/panel.html'))w.setSize(520,760);});
+ await panel.waitForTimeout(500);await panel.screenshot({path:path.join(out,'0a-welcome.png')});
  await panel.locator('#create-tab').click();
  await panel.locator('#name').fill('Asisten Lab');
  await panel.locator('#group-name').fill('UI Design practicum');
@@ -33,6 +36,9 @@ try{
  await panel.locator('#enter').click();
  await panel.waitForFunction(async()=>!!(await window.lighthouse.state()).session);
  const {session}=await panel.evaluate(()=>window.lighthouse.state());
+ await panel.evaluate(()=>window.lighthouse.showPanel());await panel.locator('#exam-lock').waitFor({state:'attached'});await panel.waitForTimeout(800);await panel.screenshot({path:path.join(out,'0b-room.png')});
+ await panel.locator('#ask-setting .switch').click();await panel.waitForTimeout(900);await panel.screenshot({path:path.join(out,'0c-room-exam-lock.png')});
+ await panel.locator('#ask-setting .switch').click();await panel.waitForTimeout(600);
  const group=await db.collection('groups').findOne({code:session.group.code});
  const now=Date.now(),min=60_000,expiresAt=group.expiresAt;
 

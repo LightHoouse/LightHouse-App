@@ -77,6 +77,7 @@ const assistantTabs={
 const studentTabs={
  now:{label:'My step',show:()=>true,render(main,actions){
   const st=data.student;
+  if(data.examLock){const pace=el('div','pace lock');pace.append(el('b','','Exam Lock is on'),el('small','','Lighthouse gives no answers or guidance during graded work. You can still ask your assistant to come.'));main.append(pace);actions.append(action(st.helpRequested?'Cancel request':'Ask assistant to come','help',st.helpRequested?'warn':'',data.keys.help));return;}
   if(st.step){
    const pt=st.step.part,row=el('div','row');
    row.append(el('b','big',pt?`Part ${pt.index} of ${pt.total}${st.step.live?'+':''}`:`Step ${st.step.current} of ${st.step.total}`),el('small','dim',st.caughtUp?'Caught up with your assistant':st.helpRequested?'Assistant is coming':st.guiding?'Follow the blue cursor':'Waiting for you'));
@@ -106,6 +107,7 @@ function tabsFor(){if(!data)return [];const set=data.role==='assistant'?assistan
 function renderCollapsed(){
  const dot=$('c-dot'),text=$('c-text'),right=$('c-right');right.replaceChildren();dot.className='dot';
  if(!data){text.textContent='Lighthouse';dot.classList.add('idle');return;}
+ if(data.examLock&&!(data.role==='assistant'&&data.recording?.active)){dot.classList.add('lock');text.textContent=data.role==='assistant'?'Exam Lock on':'Exam Lock';right.textContent=data.role==='assistant'&&data.class?.summary?`${data.class.summary.active} students`:'';return;}
  if(data.role==='assistant'){
   if(data.recording?.active){dot.classList.add(data.recording.paused?'warn':'rec');text.textContent=`${data.recording.paused?'Paused':'REC'} ${clockTime(data.recording.elapsedMs+(data.recording.paused?0:Date.now()-receivedAt))}`;right.textContent=`${data.recording.captured} steps`;return;}
   const c=data.class;

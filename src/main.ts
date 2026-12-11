@@ -148,7 +148,7 @@ async function api(route:string,body?:unknown){const timeoutMs=route==='/v1/guid
 function native(args:string[]){return nativeClient.request(args);}
 function elapsedRecording(){return recordElapsedMs+(recording?Math.max(0,performance.now()-recordActiveSince):0);}
 function freezeRecording(){recordElapsedMs=elapsedRecording();recording=false;recordingScope='';}
-function state(){const displays=availableDisplays();return {version:app.getVersion(),update:updateInfo,lastExport,importPreview,session:session?{role:session.role,group:session.group}:null,recording,recordingId,captured,uploaded,pending:queue.length,recordError,recordElapsedMs:elapsedRecording(),recordingScope,hotkey,lastEvent,lastAction,hotkeyAt,chatError,guideStatus,guidePoint:guidePoint||null,helpRequested,displays,selectedDisplayId:displays.length>1?selectedDisplayId:'all'};}
+function state(){const displays=availableDisplays();return {version:app.getVersion(),update:updateInfo,lastExport,importPreview,session:session?{role:session.role,group:session.group}:null,recording,recordingId,captured,uploaded,pending:queue.length,recordError,recordElapsedMs:elapsedRecording(),recordingScope,hotkey,lastEvent,lastAction,hotkeyAt,chatError,guideStatus,guidePoint:guidePoint||null,helpRequested,examLock,displays,selectedDisplayId:displays.length>1?selectedDisplayId:'all'};}
 async function checkForUpdate(){const current=app.getVersion();try{const response=await fetch('https://api.github.com/repos/LightHoouse/LightHouse-App/releases/latest',{headers:{accept:'application/vnd.github+json','user-agent':'Lighthouse-App'},signal:AbortSignal.timeout(8000)});if(!response.ok)throw new Error('release lookup failed');const release=await response.json() as any;const latest=typeof release.tag_name==='string'?release.tag_name.replace(/^v/,''):null;updateInfo={current,latest,available:Boolean(latest&&/^\d+\.\d+\.\d+$/.test(latest)&&latest.split('.').reduce((r:number,n:string,i:number)=>r||Math.sign(Number(n)-Number(current.split('-')[0].split('.')[i])),0)>0),checkedAt:Date.now()};}catch{updateInfo={current,latest:null,available:false,checkedAt:Date.now(),error:'Failed to check for updates. Please try again.'};}update();return updateInfo;}
 async function openOfficialUpdate(){
  if(recordingId)throw new Error('Finish the recording before upgrading.');
@@ -384,7 +384,7 @@ const memberActionSchema=z.object({memberId:z.string().uuid()}).strict();
 const stepActionSchema=z.object({stepId:z.string().uuid()}).strict();
 
 // Students poll a small inbox for announcements and assistant nudges.
-let inboxSince=0,inboxBusy=false,helpRequested=false,caughtUp=false,caughtUpSeq=0;
+let inboxSince=0,inboxBusy=false,helpRequested=false,caughtUp=false,caughtUpSeq=0,examLock=false;
 // Follow-along: matches the student's own clicks to the recorded steps on this PC.
 let follower:ChildProcess|undefined,followRestart:ReturnType<typeof setTimeout>|undefined;
 let followPlan:{recordingId:string;steps:any[];nextSeq:number;live:boolean}|undefined,followIndex=-1,followQueue:{stepId:string;at:number}[]=[],followActiveAt=0,followSentActiveAt=0,followSentAt=0,followFlushTimer:ReturnType<typeof setTimeout>|undefined,followRefreshing=false;
@@ -474,6 +474,14 @@ async function pollInbox(){
  try{
   const inbox=await api('/v1/inbox?since='+inboxSince);
   if(session!==owner)return;
+  const locked=inbox.examLock===true;
+  if(locked!==examLock){
+   examLock=locked;
+   if(locked){hideGuide();pendingGuideCommand=undefined;}
+   if(chat&&!chat.isDestroyed())chat.webContents.send('chat:exam',{locked});
+   if(inboxSince&&chat&&!chat.isDestroyed()&&chat.isVisible())chatNotice(locked?'Exam Lock is on. Lighthouse is paused until your lab assistant turns it off.':'Exam Lock is off. You can ask Lighthouse again.','announcement');
+   update();
+  }
   if(!inboxSince){inboxSince=inbox.now;helpRequested=Boolean(inbox.helpRequestedAt);return;}
   inboxSince=Math.max(inboxSince,...inbox.announcements.map((a:any)=>a.at),...inbox.nudges.map((n:any)=>n.at));
   helpRequested=Boolean(inbox.helpRequestedAt);
@@ -528,13 +536,13 @@ function islandPayload(){
  if(!session)return null;
  const plan=cachedPlan&&cachedPlan.recordingId===lastRecording?cachedPlan:undefined;
  return {
-  role:session.role,group:{name:session.group.name},size:islandSize.collapsed,
+  role:session.role,group:{name:session.group.name},size:islandSize.collapsed,examLock:session.role==='assistant'?islandClass?.limits?.askEnabled===false:examLock,
   keys:{ask:keyLabel('Alt+L'),next:keyLabel('Alt+Shift+N'),help:keyLabel('Alt+Shift+H'),dashboard:keyLabel('Alt+Shift+M'),map:keyLabel('Alt+Shift+P'),record:keyLabel('Alt+Shift+R'),stop:keyLabel('Alt+Shift+S')},
   recording:session.role==='assistant'&&recordingId?{active:true,paused:!recording,elapsedMs:elapsedRecording(),captured,part:islandClass?.parts?.at?.(-1)?.name??''}:null,
   class:session.role==='assistant'?islandClass:null,
   student:session.role==='student'?{
    step:plan&&plan.steps.length?studentPartInfo(plan):followPlan&&followPlan.steps.length&&followIndex>=0?studentPartInfo({steps:followPlan.steps,index:Math.min(followPlan.steps.length-1,followIndex+1)}):null,caughtUp,follow:followStatus(),following:Boolean(follower),
-   guiding:Boolean(guidePoint),helpRequested,askEnabled:islandStudent?.askEnabled!==false,prompt:islandStudent?.prompt??null,
+   guiding:Boolean(guidePoint),helpRequested,askEnabled:islandStudent?.askEnabled!==false&&!examLock,examLock,prompt:islandStudent?.prompt??null,
    instruction:buddyBubble?.text??'',
    lastQuestion:[...conversation].reverse().find(turn=>turn.role==='user')?.content?.slice(0,140)??'',
   }:null,
@@ -667,11 +675,11 @@ async function openChat(capturedContext?:WindowInfo){
  // is hidden for this interaction so it cannot sit over the composer or reply.
   buddy.hide();setChatPassThrough(false);
  chat.setAlwaysOnTop(true,'screen-saver');
- chat.webContents.send('chat:open',{context:studentContext?.process||'Desktop'});chat.show();forceFocusChat();chat.webContents.send('chat:open',{context:studentContext?.process||'Desktop'});setTimeout(()=>{forceFocusChat();},80);update();
+ chat.webContents.send('chat:open',{context:studentContext?.process||'Desktop',examLock});chat.show();forceFocusChat();chat.webContents.send('chat:open',{context:studentContext?.process||'Desktop'});setTimeout(()=>{forceFocusChat();},80);update();
 }
 function syncRole(){
  if(session?.role==='student')startFollower();else stopFollower();
- scheduleBuddy();inboxSince=0;helpRequested=false;caughtUp=false;caughtUpSeq=0;islandClass=null;islandStudent=null;islandFetchedAt=0;syncIsland();void refreshIsland(true);
+ scheduleBuddy();inboxSince=0;helpRequested=false;caughtUp=false;caughtUpSeq=0;examLock=false;islandClass=null;islandStudent=null;islandFetchedAt=0;syncIsland();void refreshIsland(true);
  globalShortcut.unregisterAll();shortcutHelper?.kill();shortcutHelper=undefined;hotkey=false;
  if(session?.role==='student'){
   if(process.platform!=='win32'&&globalShortcut.register('Alt+L',()=>{if(Date.now()-hotkeyAt<400)return;hotkeyAt=Date.now();void openChat().catch(error=>{chatError=error.message;update();});})){hotkey=true;}else{

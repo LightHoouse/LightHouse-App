@@ -96,3 +96,5 @@ main{padding-bottom:6px;scroll-padding-bottom:6px}
 .pace b{font-size:12px;color:#7ee0ad}.pace small{font-size:10.5px;color:#a7b5ad}
 .pace.warn{background:#2a2412}.pace.warn b{color:#f0c35a}.pace.far{background:#2c1614}.pace.far b{color:#ff8a80}
 .privacy{font-size:9.5px}
+.dot.lock{background:#ffc857;box-shadow:0 0 0 3px #ffc85733}
+.pace.lock{background:#2b2615}.pace.lock b{color:#ffc857}

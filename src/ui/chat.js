@@ -148,7 +148,9 @@ api.onScroll(event=>{
   box.scrollBy({top:direction==='up'?-140:140,behavior:'smooth'});
   void fit();
 });
-api.onChatOpen(state=>{setGuiding(false);document.body.classList.toggle('compact',$('messages').children.length===0);$('context').textContent=state.context;void fit();$('question').focus();setTimeout(()=>$('question').focus(),60);});
+function setExam(locked){document.body.classList.toggle('exam',Boolean(locked));$('question').disabled=Boolean(locked);$('question').placeholder=locked?'Exam Lock is on':'Ask something...';void fit();}
+api.onExam(state=>setExam(state?.locked));
+api.onChatOpen(state=>{setGuiding(false);setExam(state?.examLock);document.body.classList.toggle('compact',$('messages').children.length===0);$('context').textContent=state.context;void fit();$('question').focus();setTimeout(()=>$('question').focus(),60);});
 window.addEventListener('focus',()=>{if(!document.body.classList.contains('guiding'))$('question').focus();});
 document.fonts.ready.then(fit);
 
