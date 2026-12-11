@@ -134,6 +134,10 @@ Recordings include scroll direction/delta and drag start/end and sampled path no
 | Alt+Shift+R | Assistant record / pause / resume |
 | Alt+Shift+S | Assistant stop and save |
 | Alt+Shift+O | Assistant recording folder |
+| Alt+Shift+M | Assistant class dashboard |
+| Alt+Shift+P | Assistant progress map |
+| Alt+Shift+N | Student continue to the next step |
+| Alt+Shift+H | Student ask the assistant to come over (press again to cancel) |
 | Enter / Esc | Send question / close chat |
 
 The shortcut page reports registration conflicts. Shortcuts do not execute actions in the student's application.

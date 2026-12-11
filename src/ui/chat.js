@@ -152,3 +152,16 @@ document.fonts.ready.then(fit);
 api.onTarget(event=>{const label=[...document.querySelectorAll('.target-found')].at(-1);if(label)label.textContent=event.status==='clicked'?'Target clicked':event.status==='gesture'?'Gesture observed':'Target changed.';scrollBottom();if(event.status==='clicked'||event.status==='gesture'){clearAutoNext();autoNextTimer=setTimeout(()=>{void advanceStep();},180);}else{setGuiding(false);if(event.canContinue&&label)addContinue(label.parentElement,event);void fit();}});
 
 api.onPlacement(position=>{document.body.classList.toggle('above',position.above);document.body.classList.toggle('left',position.left);});
+
+api.onNotice(notice=>{
+  document.body.classList.remove('compact');
+  message(notice.text, 'assistant notice' + (notice.kind === 'announcement' ? ' announcement' : ''));
+  void fit();
+});
+api.onRemoteGuide(event=>{
+  document.body.classList.remove('compact');
+  const pendingContinue=[...document.querySelectorAll('.continue-step')].at(-1);
+  if(event&&event.seq){message('Your assistant sent you the guide for this step.','assistant notice');void advanceStep();return;}
+  if(pendingContinue){pendingContinue.click();return;}
+  void advanceStep();
+});
