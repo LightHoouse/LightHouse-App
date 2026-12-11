@@ -80,12 +80,14 @@ const studentTabs={
   if(data.examLock){const pace=el('div','pace lock');pace.append(el('b','','Exam Lock is on'),el('small','','Lighthouse gives no answers or guidance during graded work. You can still ask your assistant to come.'));main.append(pace);actions.append(action(st.helpRequested?'Cancel request':'Ask assistant to come','help',st.helpRequested?'warn':'',data.keys.help));return;}
   if(st.step){
    const pt=st.step.part,row=el('div','row');
-   row.append(el('b','big',pt?`Part ${pt.index} of ${pt.total}${st.step.live?'+':''}`:`Step ${st.step.current} of ${st.step.total}`),el('small','dim',st.caughtUp?'Caught up with your assistant':st.helpRequested?'Assistant is coming':st.guiding?'Follow the blue cursor':'Waiting for you'));
+   const tiles=el('div','kpis three');
+   const left=!st.askEnabled?'Paused':st.prompt&&st.prompt.limit!==null?`${Math.max(0,st.prompt.limit-st.prompt.used)} left`:'Unlimited';
+   for(const [kind,label,value] of [['',pt?'Part':'Lesson',pt?`${pt.index} of ${pt.total}${st.step.live?'+':''}`:`${st.step.total} steps`],['onTrack','Step',pt?`${pt.step} of ${pt.steps}`:`${st.step.current} of ${st.step.total}`],['','Questions',left]]){const box=el('div','kpi '+kind);box.append(el('b','',value),el('small','',label));tiles.append(box);}
+   row.append(el('b','',pt?pt.name:'This lesson'),el('small','status',st.caughtUp?'Caught up with your assistant':st.helpRequested?'Assistant is coming':st.guiding?'Follow the blue cursor':'Waiting for you'));
    const strip=el('div','strip');const count=pt?pt.steps:st.step.total,at=pt?pt.step:st.step.current;for(let i=0;i<count;i++)strip.append(el('i',i<at-1?'done':i===at-1?'now':''));
-   if(pt)main.append(el('small','dim',`${pt.name} · step ${pt.step} of ${pt.steps}`));
    const f=st.follow;
    if(f&&f.live&&f.done>=0){const pace=el('div','pace '+(f.behind===0?'ok':f.behindMs>=180000?'far':f.behindMs>=120000?'warn':'ok'));pace.append(el('b','',f.behind===0?'You are keeping up with your assistant':`${f.behind} step${f.behind===1?'':'s'} behind your assistant`),el('small','',f.behind===0?'Lighthouse will tell you when the next step is ready.':`About ${Math.max(1,Math.round(f.behindMs/60000))} min behind. Press ${data.keys.ask} and ask what to do next.`));main.append(pace);}
-   main.append(row,strip,el('p','note',st.instruction||'Press Next step to continue, or ask a question if you are unsure.'));
+   main.append(tiles,row,strip,el('p','note',st.instruction||'Press Next step to continue, or ask a question if you are unsure.'));
   }else if(st.follow?.live){
    const pace=el('div','pace warn');pace.append(el('b','',`Your assistant is in ${st.follow.assistantApp||'the lesson app'}, Part ${st.follow.assistantPart}`),el('small','',`Open it and follow along. Lighthouse shows here how far you are. If you fall behind, press ${data.keys.ask} and ask.`));main.append(pace);
   }else main.append(el('p','empty',st.following?`Follow your assistant as usual. If you fall behind, press ${data.keys.ask} and ask; the blue cursor shows you where to click.`:`Press ${data.keys.ask} in any app and ask how to do the next step. The blue cursor shows you where to click.`));
@@ -115,12 +117,12 @@ function renderCollapsed(){
   dot.classList.add(c.summary.stuck?'alert':c.summary.slow?'warn':'ok');
   text.textContent=c.summary.stuck?`${c.summary.stuck} stuck · ${c.summary.done}/${c.summary.active} done`:`${c.summary.done}/${c.summary.active} done`;
   const peak=Math.max(1,...c.parts.map(p=>p.here));
-  for(const p of c.parts.slice(-12)){const bar=el('i');const total=p.here;bar.style.height=Math.max(2,total/peak*14)+'px';if(p.stuck)bar.style.background='#ff5a4e';else if(p.slow)bar.style.background='#e8b43a';right.append(bar);}
+  for(const p of c.parts.slice(-12)){const bar=el('i');const total=p.here;bar.style.height=Math.max(2,total/peak*14)+'px';if(p.stuck)bar.style.background='#d2665c';else if(p.slow)bar.style.background='#ffc857';right.append(bar);}
   return;
  }
  const st=data.student;
  if(st.helpRequested)dot.classList.add('warn');else if(st.follow?.live&&st.follow.behindMs>=180000)dot.classList.add('alert');else if(st.follow?.live&&st.follow.behindMs>=120000)dot.classList.add('warn');else if(st.guiding||st.follow?.live)dot.classList.add('ok');
- text.textContent=st.helpRequested?'Assistant is coming':st.caughtUp||(st.follow?.live&&st.follow.behind===0)?'Keeping up':st.follow?.live&&st.follow.behind>0?`${st.follow.behind} steps behind`:st.step?.part?`Part ${st.step.part.index} · step ${st.step.part.step}/${st.step.part.steps}`:st.step?`Step ${st.step.current} of ${st.step.total}`:data.group.name;
+ text.textContent=st.helpRequested?'Assistant is coming':st.caughtUp||(st.follow?.live&&st.follow.behind===0)?'Keeping up':st.follow?.live&&st.follow.behind>0?`${st.follow.behind} step${st.follow.behind===1?'':'s'} behind`:st.step?.part?`Part ${st.step.part.index} · step ${st.step.part.step}/${st.step.part.steps}`:st.step?`Step ${st.step.current} of ${st.step.total}`:data.group.name;
  if(!st.askEnabled)right.textContent='paused';
  else if(st.prompt&&st.prompt.limit!==null)right.textContent=`${Math.max(0,st.prompt.limit-st.prompt.used)} left`;
 }

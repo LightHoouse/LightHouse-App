@@ -35,3 +35,22 @@
 .exam #ask-form.ask-pill{background:#272d37;border-color:#272d37}.exam #question::placeholder{color:#cbd5e1}
 .continue-step{display:block;margin-top:8px;padding:4px 9px;border:1px solid #d9d2f6;border-radius:7px;background:#f6f3ff;color:#44338d;cursor:pointer}.continue-step:focus-visible{outline:2px solid #44338d;outline-offset:2px}
 .message.notice{font-size:12px;color:#5a4f72;background:#f3f6ff;border-left:3px solid #3380ff;padding:7px 10px;border-radius:0 8px 8px 0}.message.announcement{background:#fff7e6;border-left-color:#d18422;color:#6b4a12;font-weight:600}
+
+/* Landing page tokens (v0.3.45): the reply card matches the landing ChatOverlay. */
+.reply-card{border-color:#e2e6ed;border-radius:16px;box-shadow:0 3px 9px #1b22301a}
+.reply-heading{padding:12px 16px 8px;color:#666c77;font-size:12px;font-weight:700}
+#context{max-width:62%;padding:1px 7px;border:1px solid #e2e6ed;border-radius:6px;background:#f7f8fa;color:#7b8595;font-size:10.5px;font-weight:600}
+#context:empty{display:none}
+#messages{padding:2px 16px 14px}
+.message.user{margin-left:24px;padding:8px 12px;border-radius:14px 14px 4px 14px;background:#f5efff;color:#8543c7}
+.message.assistant{color:#242933}
+.message.pending{color:#9499a3}
+.message.failed{color:#b85d56}
+.target-found{font-size:11.5px;font-weight:600;color:#8543c7}
+.response-note{font-size:11px;color:#7b8595}
+.thinking-dots i{background:#9747ff}
+.continue-step{margin-top:10px;padding:6px 12px;border:0;border-radius:10px;background:#9747ff;color:#fff;font-size:12px;font-weight:700;box-shadow:0 4px 10px #9747ff40}
+.continue-step:hover{background:#8a3cf0}
+.continue-step:focus-visible{outline-color:#8543c7}
+.message.notice{padding:8px 11px;border-left:0;border-radius:10px;background:#eaf0fc;color:#365f9f;font-size:12px}
+.message.announcement{background:#fff6e0;color:#7a5410}
