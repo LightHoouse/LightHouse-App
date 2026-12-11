@@ -70,5 +70,6 @@
   },
   "version": "0.3.36",
   "description": "Lighthouse guide cursor for computer labs",
-  "author": "Lighthouse Team"
+  "author": "Lighthouse Team",
+  "license": "MIT"
 }
