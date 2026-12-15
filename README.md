@@ -4,39 +4,55 @@
 
 A small lab companion that turns an assistant's demonstration into guidance on a student's own screen.
 
-[Download the latest release](https://github.com/LightHoouse/LightHouse-App/releases/latest) Â· [Backend](https://github.com/LightHoouse/LightHosue-Backend) Â· [AI service](https://github.com/LightHoouse/LightHouse-AI)
+[Download the latest release](https://github.com/LightHoouse/LightHouse-App/releases/latest) · [Backend](https://github.com/LightHoouse/LightHosue-Backend) · [AI service](https://github.com/LightHoouse/LightHouse-AI)
 
 ## See it in action
 
-Screenshots use the actual application renderer with fictional demo data. Assets and fonts are checked before capture.
+These screenshots show the **v0.3.45 source build** with fictional classroom data. The latest published installer may look different.
 
-| Welcome | Create a group |
+| Join a group | Create a group |
 | --- | --- |
-| ![Welcome](docs/screenshots/01-welcome.png) | ![Create a group](docs/screenshots/02-create-group.png) |
+| ![Join a group](docs/screenshots/01-welcome.png) | ![Create a group](docs/screenshots/02-create-group.png) |
 
-| Classroom | Question detail |
+### Follow a lesson
+
+The student checks the next step in the status island. The assistant can see who needs help without leaving the demonstration.
+
+| Student island | Assistant island |
 | --- | --- |
-| ![Classroom](docs/screenshots/03-classroom.png) | ![Question detail](docs/screenshots/04-question-detail.png) |
+| ![Student following the login page lesson](docs/screenshots/12-student-island.png) | ![Assistant monitoring the class](docs/screenshots/14-assistant-island.png) |
 
-| Cursor settings | Recording library |
+| Class overview | Progress map |
 | --- | --- |
-| ![Cursor settings](docs/screenshots/05-settings-cursor.png) | ![Recording library](docs/screenshots/06-recordings.png) |
+| ![Progress and bottlenecks by part](docs/screenshots/03-classroom.png) | ![Progress by student and lesson part](docs/screenshots/13-progress-map.png) |
 
-![Shortcuts](docs/screenshots/07-shortcuts.png)
+| Assistant controls and Exam Lock | Student question history |
+| --- | --- |
+| ![Assistant controls](docs/screenshots/11-assistant-room.png) | ![Question and answer details](docs/screenshots/04-question-detail.png) |
 
 ### Chat beside the cursor
 
-Demo conversation captured from the real chat renderer; the example answer is fixture data, not a live AI result.
+A student asks about aligning the fields on a login page. The chat renderer displays a scripted example answer.
 
-<img src="docs/screenshots/09-chat-question.png" alt="Typing a question beside the cursor" width="280">
+<img src="docs/screenshots/09-chat-question.png" alt="Typing a question beside the cursor" width="192">
 
-<img src="docs/screenshots/10-chat-answer.png" alt="Lighthouse answer beside the cursor" width="350">
+<img src="docs/screenshots/10-chat-answer.png" alt="Example answer beside the cursor" width="344">
 
 ### Use a saved recording
 
-Choose **Impor dari file** to pick a recording from your laptop, or open an existing recording card to see its details. Select **Gunakan di kelas ini** to confirm adding it to the current class. Going back does not import anything. Deleting a local file does not remove recordings already added to a class.
+Choose **Import from file** or open a recording from the library, then select **Use in this class**. Going back cancels the import. Deleting a local file keeps copies already added to a class.
 
-![Recording detail](docs/screenshots/08-recording-detail.png)
+| Recording library | Recording details |
+| --- | --- |
+| ![Saved recordings](docs/screenshots/06-recordings.png) | ![Review a recording before importing](docs/screenshots/08-recording-detail.png) |
+
+### Customize the desktop
+
+| Cursor settings | Keyboard shortcuts |
+| --- | --- |
+| ![Cursor settings](docs/screenshots/05-settings-cursor.png) | ![Keyboard shortcuts](docs/screenshots/07-shortcuts.png) |
+
+To refresh these screenshots, run `npm run build` followed by `node scripts/capture-readme.mjs` with Playwright Chromium installed.
 
 **Platforms:** Windows x64 uses the `.exe` installer. macOS packaging is disabled until native recording and encrypted storage are ported and tested. iOS/iPadOS requires a separate client; no iOS installer is available.
 
