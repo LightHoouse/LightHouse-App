@@ -59,6 +59,9 @@ class Bridge {
   static readonly AutoResetEvent HotkeySignal=new AutoResetEvent(false);
   static InputQueue<Tuple<int,MouseData,IntPtr,string[]>> Pending=new InputQueue<Tuple<int,MouseData,IntPtr,string[]>>();
   static Tuple<int,MouseData,IntPtr,string[]> Pressed;
+  static Dictionary<string,object> PressedTarget;
+  static object PressedDetails;
+  static string PressedCrop;
   static bool MouseHeld;
   static long LastMove;
   static List<Point> Stroke=new List<Point>();
@@ -246,9 +249,63 @@ class Bridge {
     }catch(EntryPointNotFoundException){}
     return Math.Abs(second.x-first.x)*2<=size.Width&&Math.Abs(second.y-first.y)*2<=size.Height;
   }
-  static void Emit(string kind,AutomationElement e,string direction,object motion=null,int scrollDelta=0,string key=null,string[] modifiers=null,string button="left",double[] pointNorm=null,Point? clickPosition=null,uint clickTime=0) {
-    if(e==null||!Allowed(Window)||!InWindow(e))return;
-    var t=Target(e);
+  static string CaptureClickCrop(Point p){
+    try{
+      int w=180,h=120;
+      int left=p.x-w/2,top=p.y-h/2;
+      using(var bmp=new System.Drawing.Bitmap(w,h,System.Drawing.Imaging.PixelFormat.Format24bppRgb)){
+        using(var g=System.Drawing.Graphics.FromImage(bmp)){
+          g.CopyFromScreen(left,top,0,0,new System.Drawing.Size(w,h),System.Drawing.CopyPixelOperation.SourceCopy);
+          using(var pen=new System.Drawing.Pen(System.Drawing.Color.FromArgb(220,51,128,255),2)){
+            g.DrawEllipse(pen,w/2-9,h/2-9,18,18);
+          }
+        }
+        using(var ms=new System.IO.MemoryStream()){
+          var codec=Array.Find(System.Drawing.Imaging.ImageCodecInfo.GetImageEncoders(),c=>c.MimeType=="image/jpeg");
+          if(codec!=null){
+            var ep=new System.Drawing.Imaging.EncoderParameters(1);
+            ep.Param[0]=new System.Drawing.Imaging.EncoderParameter(System.Drawing.Imaging.Encoder.Quality,68L);
+            bmp.Save(ms,codec,ep);
+          }else{
+            bmp.Save(ms,System.Drawing.Imaging.ImageFormat.Jpeg);
+          }
+          if(ms.Length>28000)return null;
+          return Convert.ToBase64String(ms.ToArray());
+        }
+      }
+    }catch{return null;}
+  }
+  static AutomationElement ResolveClickElement(Point p,IntPtr win,bool drag){
+    var element=AutomationElement.FromPoint(new System.Windows.Point(p.x,p.y));
+    bool needWalk=element==null||!InWindow(element);
+    if(!needWalk&&!drag){
+      try{
+        var eb=element.Current.BoundingRectangle;
+        var rb=AutomationElement.FromHandle(win).Current.BoundingRectangle;
+        if(rb.Width>0&&rb.Height>0&&eb.Width*eb.Height>0.5*rb.Width*rb.Height)needWalk=true;
+      }catch{needWalk=true;}
+    }
+    if(needWalk){
+      AutomationElement bestNamed=null,bestAny=null;double namedArea=Double.MaxValue,anyArea=Double.MaxValue;
+      foreach(AutomationElement candidate in VisibleControls(AutomationElement.FromHandle(win))){
+        try{
+          var c=candidate.Current;var b=c.BoundingRectangle;
+          if(c.IsOffscreen||c.IsPassword||b.Width<=0||b.Height<=0||!b.Contains(p.x,p.y))continue;
+          double candArea=b.Width*b.Height;
+          if(candArea<anyArea){bestAny=candidate;anyArea=candArea;}
+          if((c.Name??"")!=""||(c.AutomationId??"")!=""){if(candArea<namedArea){bestNamed=candidate;namedArea=candArea;}}
+        }catch{}
+      }
+      if(bestNamed!=null)element=bestNamed;
+      else if(bestAny!=null&&(element==null||!InWindow(element)))element=bestAny;
+    }
+    while(element!=null&&InWindow(element)&&element.Current.AutomationId==""&&element.Current.Name==""&&element.Current.ControlType!=ControlType.Edit&&element.Current.ControlType!=ControlType.Document)
+      element=TreeWalker.ControlViewWalker.GetParent(element);
+    return element;
+  }
+  static void Emit(string kind,AutomationElement e,string direction,object motion=null,int scrollDelta=0,string key=null,string[] modifiers=null,string button="left",double[] pointNorm=null,Point? clickPosition=null,uint clickTime=0,Dictionary<string,object> preTarget=null,object preDetails=null,string clickCrop=null) {
+    if((e==null&&preTarget==null)||!Allowed(Window)||(preTarget==null&&!InWindow(e)))return;
+    var t=preTarget??Target(e);
     if((string)t["automationId"]=="" && (string)t["name"]=="" && (string)t["controlType"]=="Document"){t["automationId"]="__document__";t["name"]="Canvas";}
     if((string)t["automationId"]=="" && (string)t["name"]=="" && (string)t["controlType"]!="Edit")return;
     var now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -259,7 +316,8 @@ class Bridge {
     var row=new Dictionary<string,object>{{"eventId",Guid.NewGuid().ToString()},{"event",kind},{"target",t},{"window",winObj},{"timestamp",now}};
     if(!Follow){
     Dictionary<string,object> pre;Prior.TryGetValue(Window.ToInt64(),out pre);
-    row["capture"]=new Dictionary<string,object>{{"surface","uia"},{"preState",pre},{"postState",null},{"details",Details(e)},{"env",new {os=Environment.OSVersion.ToString(),dpi=(int?)null,resolution=new int[]{Screen.PrimaryScreen.Bounds.Width,Screen.PrimaryScreen.Bounds.Height},monitorCount=Screen.AllScreens.Length,locale=System.Globalization.CultureInfo.CurrentCulture.Name}}};
+    row["capture"]=new Dictionary<string,object>{{"surface","uia"},{"preState",pre},{"postState",null},{"details",preDetails??Details(e)},{"env",new {os=Environment.OSVersion.ToString(),dpi=(int?)null,resolution=new int[]{Screen.PrimaryScreen.Bounds.Width,Screen.PrimaryScreen.Bounds.Height},monitorCount=Screen.AllScreens.Length,locale=System.Globalization.CultureInfo.CurrentCulture.Name}}};
+    if(!String.IsNullOrEmpty(clickCrop))row["clickCrop"]=clickCrop;
     }
     if(direction!=null)row["direction"]=direction;
     if(motion!=null)row["motion"]=motion;
@@ -399,45 +457,51 @@ class Bridge {
         long tick=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         while(Pending.Count>0) {
           var item=Pending.Dequeue();
-          if(item.Item1==0x201||item.Item1==0x204||item.Item1==0x207){Pressed=item;Stroke.Clear();Stroke.Add(item.Item2.point);continue;}
+          if(item.Item1==0x201||item.Item1==0x204||item.Item1==0x207){
+            Pressed=item;PressedTarget=null;PressedDetails=null;PressedCrop=null;
+            Stroke.Clear();Stroke.Add(item.Item2.point);
+            if(!Follow){
+              if(RecordAll)Window=item.Item3;
+              try{
+                var downEl=ResolveClickElement(item.Item2.point,Window,false);
+                if(downEl!=null&&InWindow(downEl)&&!downEl.Current.IsPassword){
+                  var dt=Target(downEl);
+                  string dType=(string)dt["controlType"];
+                  string dName=(string)dt["name"];
+                  string dId=(string)dt["automationId"];
+                  var deb=downEl.Current.BoundingRectangle;
+                  var drb=AutomationElement.FromHandle(Window).Current.BoundingRectangle;
+                  bool dHuge=drb.Width>0&&drb.Height>0&&deb.Width*deb.Height>0.5*drb.Width*drb.Height;
+                  bool dCoarse=dType=="Window"||dType=="Document"||dHuge||(dName==""&&dId=="");
+                  if(!dCoarse&&(dName!=""||dId!="")){
+                    PressedTarget=dt;
+                    PressedDetails=Details(downEl);
+                  }else{
+                    PressedCrop=CaptureClickCrop(item.Item2.point);
+                  }
+                }else if(downEl==null||!downEl.Current.IsPassword){
+                  PressedCrop=CaptureClickCrop(item.Item2.point);
+                }
+              }catch{}
+            }
+            continue;
+          }
           if(item.Item1==0x200){if(Pressed!=null&&Stroke.Count<255)Stroke.Add(item.Item2.point);continue;}
           var finish=item.Item2.point;bool drag=false;int message=item.Item1;
-          if(message==0x202||message==0x205||message==0x208){if(Pressed==null)continue;var down=Pressed;Pressed=null;if(down.Item3!=item.Item3)continue;drag=(message==0x202||message==0x208)&&(Math.Abs(finish.x-down.Item2.point.x)+Math.Abs(finish.y-down.Item2.point.y)>8||Stroke.Exists(pt=>Math.Abs(pt.x-down.Item2.point.x)+Math.Abs(pt.y-down.Item2.point.y)>8));item=down;}
+          Dictionary<string,object> savedTarget=null;object savedDetails=null;string savedCrop=null;
+          if(message==0x202||message==0x205||message==0x208){if(Pressed==null)continue;var down=Pressed;Pressed=null;savedTarget=PressedTarget;savedDetails=PressedDetails;savedCrop=PressedCrop;PressedTarget=null;PressedDetails=null;PressedCrop=null;if(down.Item3!=item.Item3)continue;drag=(message==0x202||message==0x208)&&(Math.Abs(finish.x-down.Item2.point.x)+Math.Abs(finish.y-down.Item2.point.y)>8||Stroke.Exists(pt=>Math.Abs(pt.x-down.Item2.point.x)+Math.Abs(pt.y-down.Item2.point.y)>8));item=down;}
           var p=item.Item2.point;if(RecordAll)Window=item.Item3;
           if(item.Item1==0x20A){
             string sdir=(short)(item.Item2.mouseData>>16)>0?"up":"down";
             if(Window==LastScrollWin&&sdir==LastScrollDir&&tick-LastScroll<450)continue;
             LastScroll=tick;LastScrollWin=Window;LastScrollDir=sdir;
           }
-          var element=AutomationElement.FromPoint(new System.Windows.Point(p.x,p.y));
-          bool needWalk=element==null||!InWindow(element);
-          if(!needWalk&&!drag&&message!=0x20A){
-            try{
-              var eb=element.Current.BoundingRectangle;
-              var rb=AutomationElement.FromHandle(Window).Current.BoundingRectangle;
-              if(rb.Width>0&&rb.Height>0&&eb.Width*eb.Height>0.5*rb.Width*rb.Height)needWalk=true;
-            }catch{needWalk=true;}
+          if(!drag&&message!=0x20A&&savedTarget!=null){
+            Emit(item.Item1==0x204?"rightClick":"click",null,null,null,0,null,item.Item4,item.Item1==0x207?"middle":item.Item1==0x204?"right":"left",null,p,item.Item2.time,savedTarget,savedDetails,null);
+            continue;
           }
-          // FromPoint may see a newly appeared overlay or a giant wrapper (e.g. react-page); resolve the tightest element under the cursor.
-          if(needWalk){
-            AutomationElement bestNamed=null,bestAny=null;double namedArea=Double.MaxValue,anyArea=Double.MaxValue;
-            foreach(AutomationElement candidate in VisibleControls(AutomationElement.FromHandle(Window))){
-              try{
-                var c=candidate.Current;var b=c.BoundingRectangle;
-                if(c.IsOffscreen||c.IsPassword||b.Width<=0||b.Height<=0||!b.Contains(p.x,p.y))continue;
-                double candArea=b.Width*b.Height;
-                if(candArea<anyArea){bestAny=candidate;anyArea=candArea;}
-                if((c.Name??"")!=""||(c.AutomationId??"")!=""){if(candArea<namedArea){bestNamed=candidate;namedArea=candArea;}}
-              }catch{}
-            }
-            if(bestNamed!=null)element=bestNamed;
-            else if(bestAny!=null&&(element==null||!InWindow(element)))element=bestAny;
-          }
+          var element=ResolveClickElement(p,Window,drag||message==0x20A);
           object motion=null;
-          // WinUI toolbar icons can be unnamed Image children of a named
-          // Button. Preserve the actionable ancestor instead of dropping clicks.
-          while(element!=null&&InWindow(element)&&element.Current.AutomationId==""&&element.Current.Name==""&&element.Current.ControlType!=ControlType.Edit&&element.Current.ControlType!=ControlType.Document)
-            element=TreeWalker.ControlViewWalker.GetParent(element);
           if(drag){
             Stroke.Add(finish);
             while(element!=null&&(!Stroke.TrueForAll(pt=>element.Current.BoundingRectangle.Contains(pt.x,pt.y))||(element.Current.AutomationId==""&&element.Current.Name==""&&element.Current.ControlType!=ControlType.Document)))element=TreeWalker.ControlViewWalker.GetParent(element);
@@ -468,7 +532,7 @@ class Bridge {
               if(element==null||!InWindow(element))element=AutomationElement.FromHandle(Window);
             }
           }
-          Emit(drag?"dragDrop":item.Item1==0x20A?"scroll":item.Item1==0x204?"rightClick":"click",element,item.Item1==0x20A?((short)(item.Item2.mouseData>>16)>0?"up":"down"):null,motion,item.Item1==0x20A?(short)(item.Item2.mouseData>>16):0,null,item.Item4,item.Item1==0x207?"middle":item.Item1==0x204?"right":"left",pointNorm,p,item.Item2.time);
+          Emit(drag?"dragDrop":item.Item1==0x20A?"scroll":item.Item1==0x204?"rightClick":"click",element,item.Item1==0x20A?((short)(item.Item2.mouseData>>16)>0?"up":"down"):null,motion,item.Item1==0x20A?(short)(item.Item2.mouseData>>16):0,null,item.Item4,item.Item1==0x207?"middle":item.Item1==0x204?"right":"left",pointNorm,p,item.Item2.time,null,null,coarse?savedCrop:null);
         }
         while(Shortcuts.Count>0){var command=Shortcuts.Dequeue();if(RecordAll)Window=command.Item1;var focused=AutomationElement.FocusedElement;if(focused!=null&&InWindow(focused))Emit("keypress",focused,null,null,0,command.Item2,command.Item3);}
         while(TypedPending.Count>0){
@@ -477,7 +541,7 @@ class Bridge {
           if(focused!=null&&(focused.Current.ControlType==ControlType.Edit||focused.Current.ControlType==ControlType.ComboBox||focused.Current.ControlType==ControlType.Document))Emit("type",focused,null);
         }
         if(StopRequested||(PendingClick!=null&&tick-PendingClickAt>=SystemInformation.DoubleClickTime))FlushPendingClick();
-        for(int i=Enrich.Count-1;i>=0;i--){var item=Enrich[i];if(tick>=item.Item1||StopRequested){try{((Dictionary<string,object>)item.Item3["capture"])["postState"]=State(item.Item2);Write(new {kind="enrichment",step=item.Item3});}catch{}Enrich.RemoveAt(i);}}
+        for(int i=Enrich.Count-1;i>=0;i--){var item=Enrich[i];if(tick>=item.Item1||StopRequested){try{var post=State(item.Item2);((Dictionary<string,object>)item.Item3["capture"])["postState"]=post;Prior[item.Item2.ToInt64()]=post;Write(new {kind="enrichment",step=item.Item3});}catch{}Enrich.RemoveAt(i);}}
         if(StopRequested){Application.ExitThread();return;}
         var foreground=GetForegroundWindow();
         var observed=(RecordAll?Allowed(foreground):foreground==Window)?foreground:IntPtr.Zero;

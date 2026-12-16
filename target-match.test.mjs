@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   inferActivatedTarget,
   matchStudentElement,
+  findPrerequisiteTab,
   buildStepInstruction,
   isMeaninglessCoarseClick,
   normalizeStepFlow,
@@ -218,6 +219,42 @@ test('matchStudentElement maps Figma sibling tool slot (Ellipse -> Rectangle) to
   assert.ok(matched);
   assert.equal(matched.strategy, 'snapshot-tool-group');
   assert.equal(Math.round(matched.bounds.x), Math.round(0.45 * 1920));
+});
+
+test('findPrerequisiteTab detects mismatched active tab generically (Figma Agents vs File, Word Home vs Insert) and coalesces consecutive type steps', () => {
+  const win = { x: 0, y: 0, width: 1920, height: 1080 };
+  // Assistant was on "File" tab and clicked a layer on the left panel
+  const step = {
+    event: 'click',
+    target: { automationId: '', name: 'Frame 1', controlType: 'ListItem' },
+    capture: {
+      details: { bboxNorm: [0.06, 0.25, 0.12, 0.03] },
+      preState: {
+        elements: [
+          { role: 'TabItem', name: 'File', selected: true, boundsNorm: [0.01, 0.08, 0.03, 0.05] },
+          { role: 'TabItem', name: 'Agents', selected: false, boundsNorm: [0.01, 0.14, 0.03, 0.05] },
+          { role: 'RadioButton', name: 'Align left', selected: true, boundsNorm: [0.85, 0.90, 0.02, 0.03] },
+        ],
+      },
+    },
+  };
+  // Student is currently on "Agents" tab (so "File" is inactive)
+  const studentEls = [
+    { role: 'TabItem', name: 'File', selected: false, enabled: true, boundsNorm: [0.01, 0.08, 0.03, 0.05] },
+    { role: 'TabItem', name: 'Agents', selected: true, enabled: true, boundsNorm: [0.01, 0.14, 0.03, 0.05] },
+  ];
+  const prereq = findPrerequisiteTab(step, studentEls, win);
+  assert.ok(prereq);
+  assert.equal(prereq.name, 'File');
+
+  // Consecutive type steps on same target coalesce into 1
+  const types = [
+    { seq: 12, event: 'type', window: { process: 'msedge' }, target: { automationId: '__document__', name: 'Canvas', controlType: 'Document' } },
+    { seq: 13, event: 'type', window: { process: 'msedge' }, target: { automationId: '__document__', name: 'Canvas', controlType: 'Document' } },
+    { seq: 14, event: 'type', window: { process: 'msedge' }, target: { automationId: '__document__', name: 'Canvas', controlType: 'Document' } },
+  ];
+  const plan = normalizeStepFlow(types, 'msedge');
+  assert.equal(plan.length, 1);
 });
 
 

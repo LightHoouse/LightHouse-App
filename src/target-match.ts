@@ -180,6 +180,142 @@ export function matchStudentElement(
   };
 }
 
+const NAV_TAB_ROLES = new Set(['TabItem', 'RadioButton', 'ToggleButton', 'Button']);
+const IGNORED_TAB_NAMES = /^(align\s|bold$|italic$|underline$|strikethrough$|close$|minimize$|maximize$|restore$|back$|forward$|reload$|refresh$|help$|mute$|play$|pause$)/i;
+
+/**
+ * When a recorded target cannot be found on the student's live screen, diff active
+ * tabs/mode switches in the assistant's snapshot vs the student's live snapshot.
+ * Works generically across any app (e.g. Figma Agents vs File, Design vs Dev Mode,
+ * Word Home vs Insert, VS Code Search vs Explorer) without app-specific hardcoding.
+ */
+export function findPrerequisiteTab(
+  step: any,
+  studentElements: SnapshotElement[] | undefined,
+  windowBounds: WindowBounds | null | undefined,
+): { target: TargetSpec; name: string; bounds: WindowBounds; bboxNorm: number[] } | null {
+  if (!step || !Array.isArray(studentElements) || !studentElements.length) return null;
+  if (!windowBounds || windowBounds.width <= 0 || windowBounds.height <= 0) return null;
+  const pre: SnapshotElement[] = Array.isArray(step?.capture?.preState?.elements) ? step.capture.preState.elements : [];
+  const post: SnapshotElement[] = Array.isArray(step?.capture?.postState?.elements) ? step.capture.postState.elements : [];
+  const assistantEls = pre.length ? pre : post;
+  if (!assistantEls.length) return null;
+
+  const targetNameLower = String(step?.target?.name || '').trim().toLowerCase();
+  const targetBbox: number[] | null =
+    Array.isArray(step?.capture?.details?.bboxNorm) && step.capture.details.bboxNorm.length === 4
+      ? step.capture.details.bboxNorm
+      : null;
+  const targetPt: number[] | null =
+    Array.isArray(step?.pointNorm) && step.pointNorm.length === 2
+      ? step.pointNorm
+      : targetBbox
+        ? [targetBbox[0] + targetBbox[2] / 2, targetBbox[1] + targetBbox[3] / 2]
+        : null;
+
+  const isActive = (el: SnapshotElement) => el.selected === true || el.checkedValue === true;
+  const isInactive = (el: SnapshotElement) => el.selected === false || el.checkedValue === false;
+
+  const studentByName = new Map<string, SnapshotElement[]>();
+  const studentActiveRegions: Array<{ cx: number; cy: number; role: string }> = [];
+  for (const el of studentElements) {
+    const b = el?.boundsNorm;
+    if (!Array.isArray(b) || b.length !== 4 || b[2] <= 0 || b[3] <= 0) continue;
+    const role = String(el.role || '');
+    if (!NAV_TAB_ROLES.has(role)) continue;
+    const name = String(el.name || '').trim();
+    if (name) {
+      const key = name.toLowerCase();
+      const arr = studentByName.get(key) || [];
+      arr.push(el);
+      studentByName.set(key, arr);
+    }
+    if (isActive(el) && b[2] * b[3] < 0.08) {
+      studentActiveRegions.push({ cx: b[0] + b[2] / 2, cy: b[1] + b[3] / 2, role });
+    }
+  }
+
+  let best: { score: number; target: TargetSpec; name: string; bboxNorm: number[] } | null = null;
+  for (const aEl of assistantEls) {
+    if (!isActive(aEl)) continue;
+    const role = String(aEl.role || '');
+    if (!NAV_TAB_ROLES.has(role)) continue;
+    const name = String(aEl.name || '').trim();
+    if (!name || name.length < 2 || name.length > 40) continue;
+    if (IGNORED_TAB_NAMES.test(name)) continue;
+    const key = name.toLowerCase();
+    if (key === targetNameLower) continue;
+
+    const candidates = studentByName.get(key);
+    if (!candidates || !candidates.length) continue;
+
+    for (const sEl of candidates) {
+      if (sEl.enabled === false) continue;
+      if (isActive(sEl)) continue;
+      // Require explicit inactive state (selected=false or checkedValue=false)
+      if (!isInactive(sEl)) continue;
+      const b = sEl.boundsNorm;
+      if (!Array.isArray(b) || b.length !== 4 || b[2] <= 0 || b[3] <= 0) continue;
+      if (b[2] * b[3] >= 0.08) continue;
+
+      const cx = b[0] + b[2] / 2;
+      const cy = b[1] + b[3] / 2;
+      let score = 0;
+      if (role === 'TabItem') score += 35;
+      else if (role === 'RadioButton' || role === 'ToggleButton') score += 20;
+      else score += 10;
+
+      const inLeftNav = b[0] < 0.15;
+      const inTopNav = b[1] < 0.18;
+      const inBottomNav = b[1] > 0.85;
+      if (inLeftNav || inTopNav || inBottomNav) score += 25;
+
+      // Strong signal: another tab/radio in the same nearby bar is currently active on student's PC
+      const hasActiveSibling = studentActiveRegions.some(
+        (act) => Math.hypot(act.cx - cx, act.cy - cy) < 0.22,
+      );
+      if (hasActiveSibling) score += 25;
+
+      // Prefer tabs on the same side as the missing target
+      if (targetPt) {
+        if (targetPt[0] < 0.30 && inLeftNav) score += 40;
+        else if (targetPt[0] > 0.70 && b[0] > 0.65) score += 35;
+        else if (targetPt[1] < 0.25 && inTopNav) score += 35;
+      }
+
+      // Require at least a navigation/tab signal so random buttons aren't picked
+      if (score < 45) continue;
+
+      if (!best || score > best.score) {
+        best = {
+          score,
+          name,
+          bboxNorm: b,
+          target: {
+            automationId: String(sEl.automationId || ''),
+            name,
+            controlType: String(sEl.role || 'Button'),
+          },
+        };
+      }
+    }
+  }
+
+  if (!best) return null;
+  const [nx, ny, nw, nh] = best.bboxNorm;
+  return {
+    target: best.target,
+    name: best.name,
+    bboxNorm: best.bboxNorm,
+    bounds: {
+      x: windowBounds.x + nx * windowBounds.width,
+      y: windowBounds.y + ny * windowBounds.height,
+      width: Math.max(24, nw * windowBounds.width),
+      height: Math.max(24, nh * windowBounds.height),
+    },
+  };
+}
+
 /**
  * Find the currently active/selected tool name from preState (e.g. "Rectangle", "Polygon", "Pencil")
  * so dragDrop instructions can say what shape/tool is being drawn instead of "Drag pada Untitled - Paint."
@@ -336,6 +472,19 @@ export function normalizeStepFlow(rawSteps: any[], activeProcess = ''): any[] {
     if (step.event === 'scroll') {
       const prev = planned[planned.length - 1];
       if (prev && prev.event === 'scroll' && (prev.direction || '') === (step.direction || '') && String(prev.window?.process || '').toLowerCase() === String(step.window?.process || '').toLowerCase()) {
+        continue;
+      }
+    }
+
+    if (step.event === 'type') {
+      const prev = planned[planned.length - 1];
+      if (
+        prev &&
+        prev.event === 'type' &&
+        String(prev.window?.process || '').toLowerCase() === String(step.window?.process || '').toLowerCase() &&
+        String(prev.target?.name || '').toLowerCase() === String(step.target?.name || '').toLowerCase() &&
+        String(prev.target?.automationId || '').toLowerCase() === String(step.target?.automationId || '').toLowerCase()
+      ) {
         continue;
       }
     }

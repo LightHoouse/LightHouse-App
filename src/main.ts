@@ -56,6 +56,7 @@ import { verifyOutcome } from "./outcome.js";
 import {
   inferActivatedTarget,
   matchStudentElement,
+  findPrerequisiteTab,
   buildStepInstruction,
   isMeaninglessCoarseClick,
   normalizeStepFlow,
@@ -736,8 +737,13 @@ async function startRecorder() {
           update();
         }
         if (row.kind === "step" || row.kind === "enrichment") {
+          const clickCrop =
+            row.kind === "step" && typeof row.step?.clickCrop === "string"
+              ? row.step.clickCrop
+              : "";
+          const { clickCrop: _omitCrop, ...rawStep } = row.step || {};
           const validated = portableStepSchema.safeParse({
-            ...row.step,
+            ...rawStep,
             enrichment: row.kind === "enrichment",
           });
           if (!validated.success) {
@@ -754,6 +760,40 @@ async function startRecorder() {
               "Recording reached 2000 steps. Stop to save this lesson.";
             update();
             return;
+          }
+          if (clickCrop && session?.role === "assistant") {
+            void api("/v1/vision/label-click", {
+              imageBase64: clickCrop,
+              process: capturedEvent.window.process,
+              windowTitle: capturedEvent.window.title,
+            })
+              .then((labeled: any) => {
+                const name =
+                  typeof labeled?.label === "string"
+                    ? labeled.label.trim().slice(0, 80)
+                    : "";
+                if (!name) return;
+                const controlType =
+                  typeof labeled?.controlType === "string" && labeled.controlType
+                    ? labeled.controlType.slice(0, 40)
+                    : "Button";
+                capturedEvent.target = {
+                  ...capturedEvent.target,
+                  name,
+                  controlType,
+                };
+                const savedIdx = recordedEvents.findIndex(
+                  (e: any) => e.eventId === capturedEvent.eventId,
+                );
+                if (savedIdx >= 0) {
+                  recordedEvents[savedIdx] = {
+                    ...recordedEvents[savedIdx],
+                    target: capturedEvent.target,
+                  };
+                }
+                scheduleRecorderSave();
+              })
+              .catch(() => {});
           }
           enqueueStep(capturedEvent);
           mergeEvent(recordedEvents, capturedEvent);
@@ -2695,6 +2735,7 @@ function watchTarget(
     pointNorm?: number[] | null;
     bboxNorm?: number[] | null;
     forceWindowBounds?: boolean;
+    isPrerequisite?: boolean;
   },
 ): Promise<void> {
   const sessionAtStart = session;
@@ -2761,9 +2802,12 @@ function watchTarget(
           const ok =
             event.kind === "target-clicked" ||
             event.kind === "gesture-completed";
+          const isPrereq = overrides?.isPrerequisite === true;
           hideGuide(ok || event.kind === "target-lost");
           guideStatus = event.kind;
-          if (ok) {
+          if (ok && isPrereq) {
+            pendingGuideCommand = command;
+          } else if (ok) {
             reportGuideProgress(command, sessionAtStart, true, null, {
               interaction: event.kind,
             });
@@ -2781,12 +2825,14 @@ function watchTarget(
           }
           chat.webContents.send("chat:target", {
             status:
-              event.kind === "target-clicked"
-                ? "clicked"
-                : event.kind === "gesture-completed"
-                  ? "gesture"
-                  : "lost",
-            canContinue: !ok,
+              ok && isPrereq
+                ? "prerequisite-clicked"
+                : event.kind === "target-clicked"
+                  ? "clicked"
+                  : event.kind === "gesture-completed"
+                    ? "gesture"
+                    : "lost",
+            canContinue: !ok || isPrereq,
           });
         }
       } catch {}
@@ -2955,32 +3001,42 @@ async function guide(input: any) {
     snapshot = context
       ? await native(["snapshot", context.handle])
       : { visibleNames: [], elements: [] };
-    const visibleElements = Array.isArray(snapshot.elements)
-      ? snapshot.elements.slice(0, 100).map((element: any) => ({
-          automationId:
-            typeof element?.automationId === "string"
-              ? element.automationId.slice(0, 300)
-              : "",
-          role:
-            typeof element?.role === "string" ? element.role.slice(0, 80) : "",
-          name:
-            typeof element?.name === "string" ? element.name.slice(0, 300) : "",
-          enabled: element?.enabled === true,
-          selected:
-            typeof element?.selected === "boolean" ? element.selected : null,
-          checkedValue:
-            typeof element?.checkedValue === "boolean"
-              ? element.checkedValue
-              : null,
-          expanded:
-            typeof element?.expanded === "boolean" ? element.expanded : null,
-          boundsNorm:
-            Array.isArray(element?.boundsNorm) &&
-            element.boundsNorm.length === 4
-              ? element.boundsNorm
-              : null,
-        }))
-      : [];
+    const rawElements = Array.isArray(snapshot.elements) ? snapshot.elements : [];
+    const prioritizedElements = [...rawElements].sort((a: any, b: any) => {
+      const rank = (el: any) => {
+        if (el?.selected === true || el?.checkedValue === true || el?.expanded === true) return 0;
+        const r = String(el?.role || "");
+        if (r === "TabItem" || r === "MenuItem" || r === "RadioButton" || r === "ToggleButton") return 1;
+        if (r === "Button" && el?.name) return 2;
+        if (el?.name) return 3;
+        return 4;
+      };
+      return rank(a) - rank(b);
+    });
+    const visibleElements = prioritizedElements.slice(0, 200).map((element: any) => ({
+      automationId:
+        typeof element?.automationId === "string"
+          ? element.automationId.slice(0, 300)
+          : "",
+      role:
+        typeof element?.role === "string" ? element.role.slice(0, 80) : "",
+      name:
+        typeof element?.name === "string" ? element.name.slice(0, 300) : "",
+      enabled: element?.enabled === true,
+      selected:
+        typeof element?.selected === "boolean" ? element.selected : null,
+      checkedValue:
+        typeof element?.checkedValue === "boolean"
+          ? element.checkedValue
+          : null,
+      expanded:
+        typeof element?.expanded === "boolean" ? element.expanded : null,
+      boundsNorm:
+        Array.isArray(element?.boundsNorm) &&
+        element.boundsNorm.length === 4
+          ? element.boundsNorm
+          : null,
+    }));
     let afterSeq = input?.next ? lastSeq : 0;
     for (let skip = 0; skip < 6; skip++) {
       try {
@@ -2993,7 +3049,7 @@ async function guide(input: any) {
             history: conversation.slice(-8),
             ...(lastStepId ? { currentStepId: lastStepId } : {}),
             afterSeq,
-            visibleNames: (snapshot.visibleNames || []).map((name: unknown) =>
+            visibleNames: (snapshot.visibleNames || []).slice(0, 200).map((name: unknown) =>
               typeof name === "string" ? redactText(name) : "",
             ),
             visibleElements: redactDeep(visibleElements),
@@ -3182,6 +3238,8 @@ async function guide(input: any) {
       }
     }
   }
+  let prerequisiteNote = "";
+  let isPrerequisite = false;
   if (target && !resolution.resolved) {
     const snap = await ensureTargetSnapshot();
     const fromSnap = matchStudentElement(
@@ -3197,6 +3255,25 @@ async function guide(input: any) {
         bounds: fromSnap.bounds,
         windowBounds: resolution.windowBounds,
       };
+    } else {
+      const prereq = findPrerequisiteTab(
+        command.step,
+        snap.elements,
+        resolution.windowBounds,
+      );
+      if (prereq) {
+        isPrerequisite = true;
+        prerequisiteNote = `Switch to "${prereq.name}" first so the target becomes visible.`;
+        effectiveTarget = prereq.target;
+        effectivePointNorm = null;
+        effectiveBboxNorm = prereq.bboxNorm;
+        resolution = {
+          resolved: true,
+          strategy: "prerequisite-tab",
+          bounds: prereq.bounds,
+          windowBounds: resolution.windowBounds,
+        };
+      }
     }
   }
   const pageCheck =
@@ -3259,9 +3336,14 @@ async function guide(input: any) {
       },
     };
   }
-  const clearSay = buildStepInstruction(command.step, inferred, command.say);
+  const clearSay =
+    prerequisiteNote || buildStepInstruction(command.step, inferred, command.say);
   if (resolution.resolved) {
-    updateGuideGeometry(resolution.bounds, command.step, effectivePointNorm);
+    updateGuideGeometry(
+      resolution.bounds,
+      isPrerequisite ? { ...command.step, event: "click", motion: null } : command.step,
+      effectivePointNorm,
+    );
     inGuideSession = true;
     const plan =
       cachedPlan && cachedPlan.recordingId === command.step.recordingId
@@ -3305,14 +3387,16 @@ async function guide(input: any) {
     const watcher = watchTarget(
       target!,
       effectiveTarget,
-      command.step.event,
+      isPrerequisite ? "click" : command.step.event,
       command,
       {
         pointNorm: effectivePointNorm,
         bboxNorm: effectiveBboxNorm,
         forceWindowBounds:
           resolution.strategy === "window-bbox" ||
+          resolution.strategy === "prerequisite-tab" ||
           String(resolution.strategy || "").startsWith("snapshot-"),
+        isPrerequisite,
       },
     );
     try {
@@ -3324,14 +3408,16 @@ async function guide(input: any) {
       });
       throw error;
     }
-    pendingGuideCommand = undefined;
+    pendingGuideCommand = isPrerequisite ? command : undefined;
     setChatPassThrough(true);
-    lastSeq = command.step.seq;
-    lastRecording = command.step.recordingId;
-    lastStepId = command.step.stepId;
-    if (studentCache && studentCache.recordingId === command.step.recordingId) {
-      studentCache.cursorStepId = command.step.stepId;
-      void saveStudentCache();
+    if (!isPrerequisite) {
+      lastSeq = command.step.seq;
+      lastRecording = command.step.recordingId;
+      lastStepId = command.step.stepId;
+      if (studentCache && studentCache.recordingId === command.step.recordingId) {
+        studentCache.cursorStepId = command.step.stepId;
+        void saveStudentCache();
+      }
     }
   } else {
     hideGuide(inGuideSession);
