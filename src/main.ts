@@ -3404,8 +3404,8 @@ async function guide(input: any) {
       bounds: {
         x: wb.x + bbox[0] * wb.width,
         y: wb.y + bbox[1] * wb.height,
-        width: Math.max(24, bbox[2] * wb.width),
-        height: Math.max(24, bbox[3] * wb.height),
+        width: Math.max(1, bbox[2] * wb.width),
+        height: Math.max(1, bbox[3] * wb.height),
       },
     };
   }
@@ -4161,13 +4161,17 @@ function tickBuddy() {
       return;
     }
   }
-  if (guidePoint) {
-    const phase = gesturePath
-      ? Math.min(1, ((performance.now() - gesturePath.started) % 2200) / 1500)
+  // A guide can advance during a native call. Use one snapshot for this frame.
+  const point = guidePoint;
+  const path = gesturePath;
+  if (point) {
+    const phase = path
+      ? Math.min(1, ((performance.now() - path.started) % 2200) / 1500)
       : 0;
-    const tip = gesturePath
-      ? projectGuidePoint(pointAlongPath(gesturePath.points, phase))
-      : { x: guidePoint.x + cursorTip.x, y: guidePoint.y + cursorTip.y };
+    const tip = path
+      ? projectGuidePoint(pointAlongPath(path.points, phase))
+      : { x: point.x + cursorTip.x, y: point.y + cursorTip.y };
+    if (guidePoint !== point || gesturePath !== path) return;
     const display = screen.getDisplayNearestPoint(tip);
     const placement = placeGuideBuddy(
       tip,

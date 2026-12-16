@@ -105,6 +105,25 @@ npx playwright test
 
 Set `LIGHTHOUSE_E2E_BACKEND_DIR` if the backend checkout is elsewhere. `LIGHTHOUSE_E2E_URL` explicitly selects a deployed backend for a live AI E2E trial. The test creates and closes its own group. Native input tests temporarily use the desktop, so avoid interacting during the test.
 
+### Drawing workflows on Windows
+
+Build both repositories and use a fresh PowerShell session in the app directory with the local test backend. The project suite runs 50 Figma designs and 50 Paint drawings in batches of five. Each project has at least 20 actions. To rerun one batch, use a filter such as `-g "Drawing projects Paint 81-85"`.
+
+```powershell
+$env:LIGHTHOUSE_PROJECT_E2E = '1'
+npx playwright test -g "Drawing projects" --output=test-results/projects
+```
+
+Two Electron clients import a generated recording, request local guidance, and check the action order, geometry, per-step acknowledgements and final instructor dashboard. The student uses a simulated Windows accessibility bridge with a shorter delay between actions. The suite verifies typing events only. It does not exercise live AI, screen recording or the editors themselves. Each batch writes its results to `projects.json` in the output directory.
+
+For a separate desktop check, use a blank, disposable **Untitled** Figma page in Edge with Rectangle in the toolbar, or a blank maximized **Untitled - Paint** canvas. Run the corresponding command below. These tests move the mouse and leave a drawing in the editor. Figma may sync changes to the file. If multiple windows match, set `LIGHTHOUSE_DRAWING_HANDLE` to the decimal handle of the intended window from `native/bin/LighthouseBridge.exe windows`. The test checks that the drawing region starts blank, verifies the student progress and measures pixel changes in each shape's region. It writes the counts to `drawing.json`.
+
+```powershell
+$env:LIGHTHOUSE_LIVE_DRAWING = '1'
+npx playwright test -g "Live drawing Figma" --output=test-results/live-figma
+npx playwright test -g "Live drawing Paint" --output=test-results/live-paint
+```
+
 ## Releases
 
 Push a `vX.Y.Z` tag matching `package.json` after adding `docs/releases/X.Y.Z.md`. CI checks the source, records and resolves real native controls with two clients, packages the app, and repeats the test against the packaged executable. Only that tested installer is published, with `release-manifest.json` and `SHA256SUMS.txt`. Branch builds create artifacts without publishing releases. There is no automatic updater yet.

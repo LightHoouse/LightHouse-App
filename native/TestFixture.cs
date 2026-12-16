@@ -7,8 +7,17 @@ using System.Windows.Automation;
 using System.Windows.Forms;
 class TestFixture {
  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+ [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point p);
+ [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint flags);
  [DllImport("user32.dll")] static extern bool SetCursorPos(int x,int y);
  [DllImport("user32.dll")] static extern void mouse_event(uint f,uint x,uint y,uint d,UIntPtr e);
+ // Paint needs mouse-move input events when entering the canvas from the ribbon.
+ static void MovePointer(int x,int y){
+   var screen=SystemInformation.VirtualScreen;
+   var nx=(uint)((x-screen.Left+0.5)*65536/screen.Width);
+   var ny=(uint)((y-screen.Top+0.5)*65536/screen.Height);
+   mouse_event(0x8000|0x4000|1,nx,ny,0,UIntPtr.Zero);
+ }
  [DllImport("user32.dll")] static extern void keybd_event(byte k,byte s,uint f,UIntPtr e);
  [DllImport("user32.dll")] static extern bool MoveWindow(IntPtr h,int x,int y,int w,int height,bool repaint);
  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h,int cmd);
@@ -49,6 +58,69 @@ class TestFixture {
   }
   if(args[0]=="pointer"){SetCursorPos(int.Parse(args[1]),int.Parse(args[2]));return;}
   var handle=new IntPtr(long.Parse(args[1]));
+  if(args[0]=="canvas"){
+    int x=int.Parse(args[2]),y=int.Parse(args[3]),width=int.Parse(args[4]),height=int.Parse(args[5]);
+    using(var image=new Bitmap(width,height)){
+      using(var g=Graphics.FromImage(image)){
+        g.CopyFromScreen(x,y,0,0,image.Size);
+      }
+      for(int j=0;j<height;j+=4)for(int i=0;i<width;i+=4)
+        if(GetAncestor(WindowFromPoint(new Point(x+i,y+j)),2)!=handle)
+          throw new Exception("Drawing area covered");
+      var pixels=new byte[width*height];
+      for(int j=0;j<height;j++)for(int i=0;i<width;i++)pixels[j*width+i]=image.GetPixel(i,j).G;
+      using(var output=Console.OpenStandardOutput()) output.Write(pixels,0,pixels.Length);
+    }
+    return;
+  }
+  if(args[0]=="draw-stroke"){
+    var start=new Point(int.Parse(args[2]),int.Parse(args[3]));
+    var end=new Point(int.Parse(args[4]),int.Parse(args[5]));
+    MovePointer(start.X,start.Y);
+    Thread.Sleep(200);
+    // Allow a transient tooltip or the animated pointer to leave the stroke.
+    IntPtr first,last;
+    for(int attempt=0;;attempt++){
+      first=GetAncestor(WindowFromPoint(start),2);
+      last=GetAncestor(WindowFromPoint(end),2);
+      if((first==handle&&last==handle)||attempt>=30||Cursor.Position!=start)break;
+      Thread.Sleep(100);
+    }
+    if(Cursor.Position!=start||first!=handle||last!=handle)
+      throw new Exception("Cannot draw: cursor "+Cursor.Position+", expected "+start+
+        ", start and end windows "+first+"/"+last+", expected "+handle);
+    mouse_event(2,0,0,0,UIntPtr.Zero);
+    try{
+      Thread.Sleep(140);
+      for(int i=1;i<=12;i++){
+        MovePointer(start.X+(end.X-start.X)*i/12,start.Y+(end.Y-start.Y)*i/12);
+        Thread.Sleep(35);
+      }
+      Thread.Sleep(120);
+    }finally{mouse_event(4,0,0,0,UIntPtr.Zero);}
+    return;
+  }
+  if(args[0]=="click-control"){
+    int x=int.Parse(args[2]),y=int.Parse(args[3]);
+    SetCursorPos(x,y);
+    Thread.Sleep(60);
+    var point=new Point(x,y);
+    if(Cursor.Position!=point||GetAncestor(WindowFromPoint(point),2)!=handle)
+      throw new Exception("Control is covered or the pointer moved");
+    var named=AutomationElement.FromHandle(handle).FindAll(TreeScope.Descendants,
+      new PropertyCondition(AutomationElement.NameProperty,args[4]));
+    bool found=false;
+    foreach(AutomationElement candidate in named){
+      var current=candidate.Current;
+      if(!current.IsOffscreen&&current.IsEnabled&&current.BoundingRectangle.Contains(x,y))found=true;
+    }
+    if(!found||Cursor.Position!=point||GetAncestor(WindowFromPoint(point),2)!=handle)
+      throw new Exception("Expected "+args[4]+" under pointer");
+    mouse_event(2,0,0,0,UIntPtr.Zero);
+    Thread.Sleep(70);
+    mouse_event(4,0,0,0,UIntPtr.Zero);
+    return;
+  }
   if(args[0]=="focus"){keybd_event(0x12,0,0,UIntPtr.Zero);keybd_event(0x12,0,2,UIntPtr.Zero);SetForegroundWindow(handle);Thread.Sleep(150);return;}
   if(args[0]=="move"){MoveWindow(handle,750,350,500,300,true);return;}
   if(args[0]=="move-to"){

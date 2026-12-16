@@ -180,8 +180,8 @@ export function matchStudentElement(
     bounds: {
       x: windowBounds.x + nx * windowBounds.width,
       y: windowBounds.y + ny * windowBounds.height,
-      width: Math.max(24, nw * windowBounds.width),
-      height: Math.max(24, nh * windowBounds.height),
+      width: Math.max(1, nw * windowBounds.width),
+      height: Math.max(1, nh * windowBounds.height),
     },
   };
 }
@@ -316,8 +316,8 @@ export function findPrerequisiteTab(
     bounds: {
       x: windowBounds.x + nx * windowBounds.width,
       y: windowBounds.y + ny * windowBounds.height,
-      width: Math.max(24, nw * windowBounds.width),
-      height: Math.max(24, nh * windowBounds.height),
+      width: Math.max(1, nw * windowBounds.width),
+      height: Math.max(1, nh * windowBounds.height),
     },
   };
 }
@@ -331,19 +331,35 @@ function isPaintStep(step:any):boolean {
 }
 
 const KNOWN_DRAW_TOOLS = new Set([...SIBLING_TOOL_GROUPS.flat(), 'text']);
+const PAINT_TOOLS = new Set([
+  'select', 'brushes', 'pencil', 'fill', 'text', 'eraser', 'colour picker', 'color picker', 'magnifier',
+  'line', 'curve', 'oval', 'rectangle', 'rounded rectangle', 'polygon', 'triangle', 'right triangle',
+  'diamond', 'pentagon', 'hexagon', 'right arrow', 'left arrow', 'up arrow', 'down arrow',
+  'four-point star', 'five-point star', 'six-point star', 'rounded rectangular callout',
+  'oval callout', 'cloud callout', 'heart', 'lightning',
+]);
 
 export function detectActiveTool(step: any): string {
   const paint = isPaintStep(step);
+  let fallback = '';
   const pre: SnapshotElement[] = Array.isArray(step?.capture?.preState?.elements) ? step.capture.preState.elements : [];
   for (const el of pre) {
     const name = String(el?.name || '').trim();
     if (!name) continue;
     if (el.selected === true || el.checkedValue === true) {
       if (!INTERACTIVE_ROLES.has(String(el.role || ''))) continue;
-      if (paint || KNOWN_DRAW_TOOLS.has(name.toLowerCase())) return name;
+      if (!paint && KNOWN_DRAW_TOOLS.has(name.toLowerCase())) return name;
+      if (paint) {
+        if (PAINT_TOOLS.has(name.toLowerCase())) return name;
+        // Paint also marks the current palette colour and text formatting as active.
+        // Keep unfamiliar and localized tool names as a fallback.
+        if (!/^(?:colou?r [12]\b|(?:left|right|center|centre) align|bold$|italic$|underline$|strikethrough$|background fill$)/i.test(name)) {
+          fallback ||= name;
+        }
+      }
     }
   }
-  return '';
+  return fallback;
 }
 
 /**
@@ -435,6 +451,10 @@ export function normalizeStepFlow(rawSteps: any[], activeProcess = ''): any[] {
     if (isMeaninglessCoarseClick(step, inferred)) continue;
 
     if (i > 0 && step.window?.process !== kept[i - 1]?.window?.process) lastSelectedTool = '';
+    if (isPaintStep(step) && step.event === 'click' && !inferred &&
+        PAINT_TOOLS.has(String(step.target?.name || '').trim().toLowerCase())) {
+      lastSelectedTool = step.target.name.trim();
+    }
     if (isPaintStep(step) && step.event === 'dragDrop' && isCoarseTarget(step)) {
       const requiredTool = detectActiveTool(step);
       if (requiredTool) {

@@ -66,6 +66,34 @@ test('matchStudentElement locates Rectangle on student live screen JSON regardle
   assert.equal(Math.round(matched.bounds.y), 106);
 });
 
+test('Paint text and shape tools take precedence over alignment and palette settings', () => {
+  const tool = (name, role = 'Button') => ({ name, role, checkedValue: true });
+  const drag = elements => ({
+    event: 'dragDrop', window: { process: 'mspaint' }, target: { controlType: 'Window' },
+    capture: { preState: { elements } },
+  });
+  assert.equal(detectActiveTool(drag([tool('Left align'), tool('Text')])), 'Text');
+  assert.equal(detectActiveTool(drag([tool('Colour 1: Black', 'RadioButton'), tool('Oval')])), 'Oval');
+  assert.equal(detectActiveTool(drag([tool('Left align')])), '');
+});
+
+test('a named Paint selection followed by a canvas drag is already a complete pair', () => {
+  const window = { process: 'mspaint' };
+  const select = { window, event: 'click', target: { name: 'Triangle', controlType: 'Button' } };
+  const drag = {
+    window, event: 'dragDrop', target: { name: 'Untitled - Paint', controlType: 'Window' },
+    capture: { preState: { elements: [{ role: 'Button', name: 'Triangle', checkedValue: true }] } },
+  };
+  assert.deepEqual(normalizeStepFlow([select, drag]), [select, drag]);
+});
+
+test('the tip stays inside a narrow Figma dropdown on a small display', () => {
+  const element = { role: 'Button', name: 'Shape tools', boundsNorm: [0.436, 0.938, 0.008, 0.031] };
+  const match = matchStudentElement({ name: element.name, controlType: element.role }, [element],
+    { x: 0, y: 0, width: 1280, height: 800 });
+  assert.equal(Math.round(match.bounds.x + match.bounds.width / 2), Math.round(0.44 * 1280));
+});
+
 test('buildStepInstruction replaces coarse Paint Window wording with clear tool instructions', () => {
   assert.equal(
     buildStepInstruction(

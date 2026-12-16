@@ -819,7 +819,7 @@ class Bridge {
     else if(bboxNorm!=null&&bboxNorm.Count==4){
       Rect wr;if(!GetWindowRect(Window,out wr)||wr.right<=wr.left||wr.bottom<=wr.top)throw new Exception("Target missing");
       double nx=Convert.ToDouble(bboxNorm[0]),ny=Convert.ToDouble(bboxNorm[1]),nw=Convert.ToDouble(bboxNorm[2]),nh=Convert.ToDouble(bboxNorm[3]);
-      bounds=new System.Windows.Rect(wr.left+nx*(wr.right-wr.left),wr.top+ny*(wr.bottom-wr.top),Math.Max(24,nw*(wr.right-wr.left)),Math.Max(24,nh*(wr.bottom-wr.top)));
+      bounds=new System.Windows.Rect(wr.left+nx*(wr.right-wr.left),wr.top+ny*(wr.bottom-wr.top),Math.Max(1,nw*(wr.right-wr.left)),Math.Max(1,nh*(wr.bottom-wr.top)));
     } else {throw new Exception("Target missing");}
     bool keyboard=action=="keypress"||action=="type";
     var hooksReady=new ManualResetEventSlim();
@@ -904,7 +904,7 @@ class Bridge {
           Rect wr;if(!GetWindowRect(Window,out wr)||wr.right<=wr.left||wr.bottom<=wr.top){if(++misses>=6){Write(new {kind="target-lost"});Application.ExitThread();}return;}
           misses=0;
           double nx=Convert.ToDouble(bboxNorm[0]),ny=Convert.ToDouble(bboxNorm[1]),nw=Convert.ToDouble(bboxNorm[2]),nh=Convert.ToDouble(bboxNorm[3]);
-          bounds=new System.Windows.Rect(wr.left+nx*(wr.right-wr.left),wr.top+ny*(wr.bottom-wr.top),Math.Max(24,nw*(wr.right-wr.left)),Math.Max(24,nh*(wr.bottom-wr.top)));
+          bounds=new System.Windows.Rect(wr.left+nx*(wr.right-wr.left),wr.top+ny*(wr.bottom-wr.top),Math.Max(1,nw*(wr.right-wr.left)),Math.Max(1,nh*(wr.bottom-wr.top)));
           if(Math.Abs(bounds.X-lastEmitted.X)>=2||Math.Abs(bounds.Y-lastEmitted.Y)>=2||Math.Abs(bounds.Width-lastEmitted.Width)>=2||Math.Abs(bounds.Height-lastEmitted.Height)>=2){
             lastEmitted=bounds;
             Write(new {kind="target-position",bounds=new {x=bounds.X,y=bounds.Y,width=bounds.Width,height=bounds.Height}});

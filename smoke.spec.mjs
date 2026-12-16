@@ -37,6 +37,14 @@ async function fixture(title,executable=fixturePath,mode){
 }
 const drive=(action,handle,id='saveButton')=>execFileSync(fixturePath,[action,handle,id],{windowsHide:true,timeout:15000});
 const nativeBridge=()=>process.env.LIGHTHOUSE_TEST_EXE?path.join(path.dirname(process.env.LIGHTHOUSE_TEST_EXE),'resources','native','LighthouseBridge.exe'):path.resolve('native/bin/LighthouseBridge.exe');
+if (process.env.LIGHTHOUSE_PROJECT_E2E === '1') {
+ const { registerProjectTests } = await import('./scripts/project-e2e.mjs');
+ registerProjectTests({ launch, backendUrl, nativeBridge });
+}
+if (process.env.LIGHTHOUSE_LIVE_DRAWING === '1') {
+ const { registerLiveTests } = await import('./scripts/live-drawing.mjs');
+ registerLiveTests({ launch, nativeBridge, fixture: () => fixturePath });
+}
 test('native resolver uses geometry to disambiguate identical controls',async()=>{
  const target=await fixture('Duplicate controls fixture',fixturePath,'duplicates');
  try{
