@@ -59,3 +59,51 @@ test('encrypted copies require the correct passphrase and reject tampering',asyn
  tampered[tampered.length-1]^=1;
  await assert.rejects(decryptSharedRecording(tampered,passphrase),/damaged recording/);
 });
+
+import {DEFAULT_CAPTURE_RULES,StudentSyncStore,allowedMqttUrl,applyEnrichment,emptyStudentCache,hasSeqGap,loadCaptureRules,mergeSteps,shouldCaptureStep} from './dist/sync-store.js';
+test('capture rules filter distraction apps, respect allowlists and origins, and fall back safely on bad JSON',()=>{
+ const dir=mkdtempSync(path.join(tmpdir(),'lighthouse-rules-'));
+ try{
+  assert.deepEqual(loadCaptureRules(path.join(dir,'missing.json')),DEFAULT_CAPTURE_RULES);
+  const bad=path.join(dir,'bad.json');writeFileSync(bad,'{not-json');
+  assert.deepEqual(loadCaptureRules(bad),DEFAULT_CAPTURE_RULES);
+  assert.equal(shouldCaptureStep({window:{process:'Zoom.exe'}},DEFAULT_CAPTURE_RULES),false);
+  assert.equal(shouldCaptureStep({window:{process:'Notepad.exe'}},DEFAULT_CAPTURE_RULES),false);
+  assert.equal(shouldCaptureStep({window:{process:'Lighthouse.exe'}},DEFAULT_CAPTURE_RULES),false);
+  assert.equal(shouldCaptureStep({window:{process:'LighthouseFixture.exe'}},DEFAULT_CAPTURE_RULES),true);
+  assert.equal(shouldCaptureStep({window:{process:'Figma.exe'}},DEFAULT_CAPTURE_RULES),true);
+  const customFile=path.join(dir,'rules.json');
+  writeFileSync(customFile,JSON.stringify({allowProcesses:['figma','chrome'],denyProcesses:['slack'],allowOrigins:['https://www.figma.com'],denyOrigins:['youtube.com']}));
+  const custom=loadCaptureRules(customFile);
+  assert.equal(shouldCaptureStep({window:{process:'code.exe'}},custom),false);
+  assert.equal(shouldCaptureStep({window:{process:'chrome.exe',url:'https://www.figma.com/file/123'}},custom),true);
+  assert.equal(shouldCaptureStep({window:{process:'chrome.exe',url:'https://www.youtube.com/watch?v=1'}},custom),false);
+  assert.equal(shouldCaptureStep({window:{process:'chrome.exe',url:null}},custom),true);
+ }finally{rmSync(dir,{recursive:true,force:true});}
+});
+
+test('student sync store encrypts examLock/followQueue and merges steps/enrichments with gap detection',async()=>{
+ const dir=mkdtempSync(path.join(tmpdir(),'lighthouse-sync-'));const file=path.join(dir,'student-sync.enc');
+ const encrypt=s=>Buffer.from(s).map(b=>b^73);const decrypt=b=>b.map(v=>v^73).toString();
+ try{
+  assert.equal(allowedMqttUrl('mqtt://remote.example:1883'),null);
+  assert.equal(allowedMqttUrl('mqtts://remote.example:8883'),'mqtts://remote.example:8883');
+  assert.equal(allowedMqttUrl('mqtt://localhost:1883'),'mqtt://localhost:1883');
+  const first=mergeSteps([],[{stepId:'s2',eventId:'e2',seq:2},{stepId:'s1',eventId:'e1',seq:1}]);
+  assert.deepEqual(first.steps.map(s=>s.seq),[1,2]);assert.equal(first.lastSeq,2);assert.equal(first.added,2);
+  const dup=mergeSteps(first.steps,[{stepId:'s1',eventId:'e1',seq:1,capture:{postState:{windowTitle:'After'}}},{stepId:'s3',eventId:'e3',seq:3}]);
+  assert.equal(dup.added,1);assert.equal(dup.lastSeq,3);assert.equal(dup.steps[0].capture.postState.windowTitle,'After');
+  assert.equal(hasSeqGap(3,4),false);assert.equal(hasSeqGap(3,5),true);
+  const enriched=applyEnrichment(dup.steps,'e2',{windowTitle:'Done'});
+  assert.equal(enriched?.[1].capture.postState.windowTitle,'Done');
+  assert.equal(applyEnrichment(dup.steps,'missing',{}),null);
+  const cache={...emptyStudentCache('g1',{examLock:true,inboxSince:99}),recordingId:'r1',recordingStatus:'recording',steps:enriched,lastSeq:3,nextSeq:3,lastFollowedStepId:'s2',cursorStepId:'s2',followQueue:[{stepId:'s2',at:100}]};
+  const store=new StudentSyncStore(file,encrypt,decrypt);
+  await store.saveAsync(cache);
+  assert.ok(!readFileSync(file).toString().includes('Done'));
+  const loaded=store.load();
+  assert.equal(loaded.examLock,true);assert.equal(loaded.inboxSince,99);assert.equal(loaded.followQueue.length,1);assert.equal(loaded.lastFollowedStepId,'s2');
+  await store.clearAsync();
+  assert.equal(store.load(),undefined);
+ }finally{rmSync(dir,{recursive:true,force:true});}
+});
