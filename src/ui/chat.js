@@ -41,13 +41,21 @@ function targetHint(result) {
 }
 function scheduleAutoRetry(row){
  if(autoRetryTimer)clearTimeout(autoRetryTimer);
- if(!canContinueStep||autoRetryCount>=25)return;
+ if(!canContinueStep)return;
+ if(autoRetryCount>=25){
+  canContinueStep=false;
+  const hint=row.querySelector('.continue-hint');
+  if(hint)hint.textContent='Target not found yet — switch to the right view or ask again.';
+  void fit();
+  return;
+ }
  autoRetryTimer=setTimeout(async()=>{
   autoRetryTimer=undefined;
   if(!canContinueStep||busy)return;
   autoRetryCount++;
   try{
    const guided=await api.guide({continueGuide:true});
+   if(!canContinueStep||busy)return;
    if(guided&&guided.resolved){
     canContinueStep=false;autoRetryCount=0;
     row.querySelectorAll('.continue-hint,.response-note').forEach(el=>el.remove());

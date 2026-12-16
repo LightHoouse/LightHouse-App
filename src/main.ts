@@ -2861,6 +2861,11 @@ async function guide(input: any) {
     (!lastRecording || cachedPlan.recordingId === lastRecording),
   );
   if (continuing) {
+    const fg: WindowInfo | null = await native(["foreground"]).catch(() => null);
+    if (fg && !/^lighthouse(\.exe)?$/i.test(fg.process || "")) {
+      studentContext = fg;
+      context = fg;
+    }
     command = { ...command, cmdId: randomUUID(), progressRequest: undefined };
   } else if (usePreloaded) {
     const nextIdx = cachedPlan!.index + 1;
@@ -3089,7 +3094,7 @@ async function guide(input: any) {
         message:
           "Switch to " +
           friendlyAppName(openWindow.process) +
-          ", then reopen chat and select Continue step.",
+          " — Lighthouse will continue automatically.",
         resolved: false,
         answerMode: "clarify",
         canContinue: true,
@@ -3120,7 +3125,7 @@ async function guide(input: any) {
         resolved: false,
         reason:
           matches.length > 1
-            ? "Multiple app windows are open. Focus the window you are using, then reopen chat and select Continue step."
+            ? "Multiple app windows are open. Focus the window you are using and Lighthouse will continue automatically."
             : buildLaunchGuidance(command.step.window),
       };
   let targetSnapshot = snapshot;
@@ -3197,14 +3202,32 @@ async function guide(input: any) {
   if (pageCheck.mismatch) {
     resolution = {
       resolved: false,
-      reason: `You are not on the right page yet. Open ${pageCheck.expectedLabel} in your browser first, then reopen chat and select Continue step.`,
+      reason: `You are not on the right page yet. Open ${pageCheck.expectedLabel} in your browser and Lighthouse will continue automatically.`,
     };
+  }
+  if (
+    !effectiveBboxNorm &&
+    Array.isArray(effectivePointNorm) &&
+    effectivePointNorm.length === 2 &&
+    effectivePointNorm.every((v) => typeof v === "number" && Number.isFinite(v)) &&
+    resolution.windowBounds &&
+    resolution.windowBounds.width > 0 &&
+    resolution.windowBounds.height > 0
+  ) {
+    const halfW = Math.min(0.05, 22 / resolution.windowBounds.width);
+    const halfH = Math.min(0.05, 22 / resolution.windowBounds.height);
+    effectiveBboxNorm = [
+      Math.max(0, Math.min(1 - halfW * 2, effectivePointNorm[0] - halfW)),
+      Math.max(0, Math.min(1 - halfH * 2, effectivePointNorm[1] - halfH)),
+      Math.min(1, halfW * 2),
+      Math.min(1, halfH * 2),
+    ];
   }
   const bbox = effectiveBboxNorm;
   const allowBbox =
     ["dragDrop", "scroll"].includes(command.step.event) ||
-    (!isBrowser(command.step.window.process) &&
-      Array.isArray(effectivePointNorm));
+    Array.isArray(effectivePointNorm) ||
+    (Array.isArray(bbox) && bbox.length === 4);
   const useBbox =
     allowBbox &&
     !pageCheck.mismatch &&
