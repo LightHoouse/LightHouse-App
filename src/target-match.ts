@@ -28,7 +28,7 @@ const INTERACTIVE_ROLES = new Set([
 // Design tools (e.g. Figma) reuse one toolbar slot for sibling tools, renaming the button
 // to whichever sub-tool is currently active (e.g. "Rectangle" on student's PC vs "Ellipse" on assistant's).
 const SIBLING_TOOL_GROUPS: string[][] = [
-  ['rectangle', 'line', 'arrow', 'ellipse', 'polygon', 'star', 'shape tools', 'image/video'],
+  ['rectangle', 'line', 'arrow', 'ellipse', 'polygon', 'triangle', 'star', 'shape tools', 'image/video'],
   ['move', 'hand tool', 'scale', 'move tools'],
   ['frame', 'section', 'slice', 'region tools'],
   ['pen', 'pencil', 'creation tools'],
@@ -118,7 +118,7 @@ export function matchStudentElement(
   target: TargetSpec,
   elements: SnapshotElement[] | undefined,
   windowBounds: WindowBounds | null | undefined,
-): { bounds: WindowBounds; bboxNorm: number[]; strategy: string } | null {
+): { bounds: WindowBounds; bboxNorm: number[]; strategy: string; matchedName: string } | null {
   if (!Array.isArray(elements) || !elements.length || !windowBounds || windowBounds.width <= 0 || windowBounds.height <= 0) {
     return null;
   }
@@ -175,6 +175,7 @@ export function matchStudentElement(
   const [nx, ny, nw, nh] = best.bboxNorm;
   return {
     strategy: best.strategy,
+    matchedName: String(best.el.name || '').trim(),
     bboxNorm: best.bboxNorm,
     bounds: {
       x: windowBounds.x + nx * windowBounds.width,
@@ -329,14 +330,17 @@ function isPaintStep(step:any):boolean {
   return /^mspaint(?:\.exe)?$/i.test(String(step?.window?.process || ''));
 }
 
+const KNOWN_DRAW_TOOLS = new Set([...SIBLING_TOOL_GROUPS.flat(), 'text']);
+
 export function detectActiveTool(step: any): string {
-  if (!isPaintStep(step)) return '';
+  const paint = isPaintStep(step);
   const pre: SnapshotElement[] = Array.isArray(step?.capture?.preState?.elements) ? step.capture.preState.elements : [];
   for (const el of pre) {
     const name = String(el?.name || '').trim();
     if (!name) continue;
     if (el.selected === true || el.checkedValue === true) {
-      if (INTERACTIVE_ROLES.has(String(el.role || ''))) return name;
+      if (!INTERACTIVE_ROLES.has(String(el.role || ''))) continue;
+      if (paint || KNOWN_DRAW_TOOLS.has(name.toLowerCase())) return name;
     }
   }
   return '';

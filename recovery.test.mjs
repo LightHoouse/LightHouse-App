@@ -96,6 +96,11 @@ test('student sync store encrypts examLock/followQueue and merges steps/enrichme
   assert.equal(hasSeqGap(3,4),false);assert.equal(hasSeqGap(3,5),true);
   const enriched=applyEnrichment(dup.steps,'e2',{windowTitle:'Done'});
   assert.equal(enriched?.[1].capture.postState.windowTitle,'Done');
+  const relabeled=applyEnrichment(enriched,'e2',undefined,{automationId:'',name:'Polygon',controlType:'MenuItem'});
+  assert.equal(relabeled?.[1].target.name,'Polygon');
+  assert.equal(relabeled?.[1].capture.postState.windowTitle,'Done');
+  const upgraded=mergeSteps([{stepId:'s4',eventId:'e4',seq:4,target:{automationId:'__document__',name:'Canvas',controlType:'Document'}}],[{stepId:'s4',eventId:'e4',seq:4,target:{automationId:'',name:'Polygon',controlType:'MenuItem'}}]);
+  assert.equal(upgraded.steps[0].target.name,'Polygon');
   assert.equal(applyEnrichment(dup.steps,'missing',{}),null);
   const cache={...emptyStudentCache('g1',{examLock:true,inboxSince:99}),recordingId:'r1',recordingStatus:'recording',steps:enriched,lastSeq:3,nextSeq:3,lastFollowedStepId:'s2',cursorStepId:'s2',followQueue:[{stepId:'s2',at:100}]};
   const store=new StudentSyncStore(file,encrypt,decrypt);
