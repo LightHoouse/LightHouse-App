@@ -77,7 +77,7 @@ import {
   type MqttGrant,
   type StudentCache,
 } from "./sync-store.js";
-import { placeChat, dockChatAway } from "./chat-placement.js";
+import { placeChat, dockChatAway, type DockCorner } from "./chat-placement.js";
 import { redactDeep, redactText } from "./redact.js";
 import {
   buildClassroom,
@@ -274,6 +274,7 @@ let guidePoint: { x: number; y: number } | undefined,
     | { x: number; y: number; width: number; height: number }
     | undefined,
   inGuideSession = false,
+  dockedCorner: DockCorner = "bottom-right",
   guideWatcher: ChildProcess | undefined,
   buddyPosition: { x: number; y: number } | undefined;
 let buddyBubble: { text: string; step: number; total: number } | undefined,
@@ -378,9 +379,11 @@ function sizeChat(expanded: boolean, composerWidth = 116, replyHeight = 180) {
     width: expanded ? 350 : Math.max(52, Math.min(280, composerWidth + 16)),
     height: expanded ? Math.max(120, Math.min(330, replyHeight)) : 50,
   };
-  const placed = guideAvoidRect
-    ? dockChatAway(area, requested, guideAvoidRect)
-    : placeChat(chatAnchor, area, requested);
+  const placed =
+    inGuideSession || guideAvoidRect
+      ? dockChatAway(area, requested, guideAvoidRect, dockedCorner)
+      : placeChat(chatAnchor, area, requested);
+  if ("corner" in placed) dockedCorner = placed.corner as DockCorner;
   const bKey = `${placed.bounds.x},${placed.bounds.y},${placed.bounds.width},${placed.bounds.height}`;
   if (bKey !== lastChatBounds) {
     lastChatBounds = bKey;
@@ -569,6 +572,7 @@ function hideGuide(keepSession = false) {
   sendBuddyBubble();
   if (!keepSession) {
     inGuideSession = false;
+    dockedCorner = "bottom-right";
     guideAvoidRect = undefined;
     setChatPassThrough(false);
   }
@@ -2757,7 +2761,7 @@ function watchTarget(
           const ok =
             event.kind === "target-clicked" ||
             event.kind === "gesture-completed";
-          hideGuide(ok);
+          hideGuide(ok || event.kind === "target-lost");
           guideStatus = event.kind;
           if (ok) {
             reportGuideProgress(command, sessionAtStart, true, null, {
@@ -2838,7 +2842,7 @@ async function guide(input: any) {
   // request replace the native watcher that is already waiting for input.
   if (input?.next && guideWatcher)
     throw new Error("The previous step is not finished yet.");
-  hideGuide(Boolean(input?.next));
+  hideGuide(Boolean(input?.next || continuing || inGuideSession));
   const requestVersion = ++guideVersion;
   guideAbort?.abort();
   const requestAbort = new AbortController();
@@ -3033,7 +3037,7 @@ async function guide(input: any) {
     conversation = conversation.slice(-8);
   }
   const keep =
-    Boolean(input?.next) &&
+    Boolean(input?.next || continuing || inGuideSession) &&
     !command.done &&
     command.answerMode !== "explain" &&
     command.answerMode !== "clarify";
@@ -3282,6 +3286,22 @@ async function guide(input: any) {
       true,
       resolution.strategy || null,
     );
+    if (
+      !effectiveBboxNorm &&
+      resolution.bounds &&
+      resolution.windowBounds &&
+      resolution.windowBounds.width > 0 &&
+      resolution.windowBounds.height > 0
+    ) {
+      const wb = resolution.windowBounds;
+      const rb = resolution.bounds;
+      effectiveBboxNorm = [
+        Math.max(0, Math.min(1, (rb.x - wb.x) / wb.width)),
+        Math.max(0, Math.min(1, (rb.y - wb.y) / wb.height)),
+        Math.max(0.01, Math.min(1, rb.width / wb.width)),
+        Math.max(0.01, Math.min(1, rb.height / wb.height)),
+      ];
+    }
     const watcher = watchTarget(
       target!,
       effectiveTarget,
@@ -3290,7 +3310,9 @@ async function guide(input: any) {
       {
         pointNorm: effectivePointNorm,
         bboxNorm: effectiveBboxNorm,
-        forceWindowBounds: resolution.strategy === "window-bbox",
+        forceWindowBounds:
+          resolution.strategy === "window-bbox" ||
+          String(resolution.strategy || "").startsWith("snapshot-"),
       },
     );
     try {
@@ -3312,7 +3334,7 @@ async function guide(input: any) {
       void saveStudentCache();
     }
   } else {
-    hideGuide(false);
+    hideGuide(inGuideSession);
     pendingGuideCommand = command;
     reportGuideProgress(command, sessionAtStart, false, null, {
       blockedBy: !target ? "app" : pageCheck.mismatch ? "page" : "target",

@@ -16,9 +16,20 @@ test('flips above at bottom and left at right; respects work area and negative m
 test('dockChatAway moves chat card to farthest non-overlapping corner during drag/click guidance',()=>{
  const area={x:0,y:0,width:1920,height:1040};
  const topLeftDrag={x:300,y:300,width:220,height:180};
- const docked=dockChatAway(area,size,topLeftDrag).bounds;
- assert.ok(docked.x>1400&&docked.y>700);
+ const docked=dockChatAway(area,size,topLeftDrag,'bottom-right');
+ assert.equal(docked.corner,'bottom-right');
+ assert.ok(docked.bounds.x>1400&&docked.bounds.y>700);
  const bottomRightDrag={x:1500,y:760,width:220,height:180};
- const dockedLeft=dockChatAway(area,size,bottomRightDrag).bounds;
- assert.ok(dockedLeft.x<100);
+ const dockedLeft=dockChatAway(area,size,bottomRightDrag,'bottom-right');
+ assert.equal(dockedLeft.corner,'bottom-left');
+ assert.ok(dockedLeft.bounds.x<100);
+ // Stays bottom-left permanently while helper is elsewhere
+ const stayLeft=dockChatAway(area,size,topLeftDrag,'bottom-left');
+ assert.equal(stayLeft.corner,'bottom-left');
+ assert.ok(stayLeft.bounds.x<100);
+ // Flips back to bottom-right only when helper enters bottom-left
+ const bottomLeftDrag={x:80,y:800,width:220,height:180};
+ const backRight=dockChatAway(area,size,bottomLeftDrag,'bottom-left');
+ assert.equal(backRight.corner,'bottom-right');
+ assert.ok(backRight.bounds.x>1400);
 });
