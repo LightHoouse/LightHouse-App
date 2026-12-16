@@ -531,7 +531,9 @@ export function friendlyAppName(processName: string): string {
 
 export function cleanBrowserTitle(title: string): string {
   return (title || '')
-    .replace(/\s*[-–—|]\s*(Google Chrome|Microsoft Edge|Brave|Mozilla Firefox|Opera|Vivaldi|Arc|Chromium)(\s*[-–—|].*)?$/i, '')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/\s+and\s+\d+\s+more\s+pages?/gi, '')
+    .replace(/\s*[-–—|]\s*(Google Chrome|Chrome|Microsoft\s*Edge|Edge|Brave|Mozilla Firefox|Firefox|Opera|Vivaldi|Arc|Chromium)(\s*[-–—|].*)?$/i, '')
     .trim();
 }
 
@@ -548,12 +550,18 @@ export function buildLaunchGuidance(stepWindow: { process?: string; title?: stri
   return `${appName} is not open yet. Open ${appName} first, then press Alt+L again.`;
 }
 
+const STOP_TITLE_TOKENS = new Set([
+  'the', 'and', 'for', 'with', 'new', 'tab', 'page', 'pages', 'more', 'home', 'untitled',
+  'edge', 'microsoft', 'chrome', 'google', 'brave', 'firefox', 'mozilla', 'opera', 'safari', 'personal', 'work',
+]);
+
 function titleTokens(text: string): Set<string> {
   return new Set(
     (text || '')
+      .replace(/[\u200B-\u200D\uFEFF]/g, '')
       .toLowerCase()
       .split(/[^\p{L}\p{N}]+/u)
-      .filter(w => w.length >= 3 && !['the', 'and', 'for', 'with', 'new', 'tab', 'page', 'home', 'untitled'].includes(w)),
+      .filter(w => w.length >= 3 && !STOP_TITLE_TOKENS.has(w)),
   );
 }
 
