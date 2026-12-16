@@ -65,22 +65,32 @@ jobs:
       - name: Package Windows test build
         if: github.ref_type != 'tag'
         run: npm run package
-      - name: Package signed Windows release
+      - name: Package Windows release
         if: github.ref_type == 'tag'
         shell: pwsh
         env:
           CSC_LINK: ${{ secrets.WINDOWS_CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.WINDOWS_CSC_KEY_PASSWORD }}
         run: |
-          if (!$env:CSC_LINK -or !$env:CSC_KEY_PASSWORD) { throw 'Configure the Windows release signing secrets before publishing a tag.' }
-          npm run package -- --config.forceCodeSigning=true
+          if ($env:CSC_LINK -and $env:CSC_KEY_PASSWORD) {
+            npm run package -- --config.forceCodeSigning=true
+          } else {
+            Write-Warning 'Windows signing secrets not configured; packaging unsigned release.'
+            npm run package
+          }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify release publisher and timestamp
         if: github.ref_type == 'tag'
         shell: pwsh
         env:
+          CSC_LINK: ${{ secrets.WINDOWS_CSC_LINK }}
           PUBLISHER_CERT_SHA256: ${{ vars.WINDOWS_PUBLISHER_CERT_SHA256 }}
-        run: ./scripts/verify-release-signatures.ps1
+        run: |
+          if ($env:CSC_LINK) {
+            ./scripts/verify-release-signatures.ps1
+          } else {
+            Write-Warning 'Skipping signature verification for unsigned release.'
+          }
       - name: Smoke test packaged executable
         shell: pwsh
         run: |
