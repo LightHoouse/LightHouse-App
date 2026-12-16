@@ -230,46 +230,15 @@ export async function downloadAndInstallUpdate(
   onProgress({ stage: "installing", progress: 100 });
 
   if (process.platform === "win32") {
-    const installDir = app.isPackaged
-      ? path.dirname(process.execPath)
-      : path.join(
-          process.env.LOCALAPPDATA || app.getPath("appData"),
-          "Programs",
-          "Lighthouse",
-        );
-    const scriptPath = path.join(updateDir, "apply-update.cmd");
-    const pid = process.pid;
-    const script = [
-      "@echo off",
-      "setlocal",
-      "set /a tries=0",
-      ":wait_loop",
-      `tasklist /FI "PID eq ${pid}" 2>nul | find "${pid}" >nul`,
-      "if not errorlevel 1 (",
-      "  set /a tries+=1",
-      "  if %tries% LSS 20 (",
-      "    timeout /t 1 /nobreak >nul",
-      "    goto wait_loop",
-      "  )",
-      `  taskkill /PID ${pid} /T /F >nul 2>&1`,
-      ")",
-      "taskkill /IM LighthouseBridge.exe /F >nul 2>&1",
-      "timeout /t 1 /nobreak >nul",
-      `"${finalPath}" /S /D=${installDir}`,
-      "timeout /t 1 /nobreak >nul",
-      `if exist "${path.join(installDir, "Lighthouse.exe")}" start "" "${path.join(installDir, "Lighthouse.exe")}"`,
-      `del /f /q "${finalPath}" >nul 2>&1`,
-      'del /f /q "%~f0" >nul 2>&1',
-      "",
-    ].join("\r\n");
-    fs.writeFileSync(scriptPath, script, "utf8");
-    const child = spawn(process.env.ComSpec || "cmd.exe", ["/c", scriptPath], {
+    // Launch the electron-builder NSIS GUI installer directly (same mechanism as electron-updater):
+    // GUI subsystem binary -> zero CMD/console window; /S overwrites in place silently;
+    // --force-run tells electron-builder's NSIS script to relaunch Lighthouse automatically.
+    const child = spawn(finalPath, ["/S", "--force-run"], {
       detached: true,
       stdio: "ignore",
-      windowsHide: true,
     });
     child.unref();
-    setTimeout(onWillQuit, 200);
+    setTimeout(onWillQuit, 150);
     return { installing: true };
   }
 
