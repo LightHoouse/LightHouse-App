@@ -117,6 +117,7 @@ export function hasSeqGap(lastSeq: number, incomingSeq: number): boolean {
   return Number.isInteger(incomingSeq) && incomingSeq > lastSeq + 1;
 }
 
+const COARSE_ROLES = new Set(['Window', 'Document', 'Pane', 'Custom', 'Group', 'ToolBar', 'Image']);
 export function mergeSteps(existing: any[], incoming: any[]): { steps: any[]; lastSeq: number; added: number } {
   const bySeq = new Map<number, any>();
   for (const step of existing) if (typeof step?.seq === 'number' && step.seq > 0) bySeq.set(step.seq, step);
@@ -125,17 +126,28 @@ export function mergeSteps(existing: any[], incoming: any[]): { steps: any[]; la
     if (typeof step?.seq !== 'number' || step.seq <= 0 || typeof step?.stepId !== 'string') continue;
     const prev = bySeq.get(step.seq);
     if (!prev) { bySeq.set(step.seq, step); added++; }
-    else if (step.capture?.postState && !prev.capture?.postState) bySeq.set(step.seq, { ...prev, ...step, capture: { ...prev.capture, ...step.capture } });
+    else {
+      const upgradedTarget = step.target?.name && step.target.name !== 'Canvas' && (prev.target?.automationId === '__document__' || prev.target?.name === 'Canvas' || COARSE_ROLES.has(prev.target?.controlType)) ? step.target : undefined;
+      const upgradedPost = step.capture?.postState && !prev.capture?.postState ? step.capture : undefined;
+      if (upgradedTarget || upgradedPost) {
+        bySeq.set(step.seq, { ...prev, ...step, ...(upgradedTarget ? { target: upgradedTarget } : {}), ...(upgradedPost ? { capture: { ...prev.capture, ...upgradedPost } } : {}) });
+      }
+    }
   }
   const steps = [...bySeq.values()].sort((a, b) => a.seq - b.seq).slice(0, 2000);
   return { steps, lastSeq: steps.length ? steps[steps.length - 1].seq : 0, added };
 }
 
-export function applyEnrichment(steps: any[], eventId: string, postState: any): any[] | null {
+export function applyEnrichment(steps: any[], eventId: string, postState?: any, target?: any): any[] | null {
   const index = steps.findIndex(step => step?.eventId === eventId);
-  if (index < 0) return null;
+  if (index < 0 || (!postState && !target)) return null;
   const copy = steps.slice();
-  copy[index] = { ...copy[index], capture: { ...(copy[index].capture || {}), postState } };
+  const prev = copy[index];
+  copy[index] = {
+    ...prev,
+    ...(postState ? { capture: { ...(prev.capture || {}), postState } } : {}),
+    ...(target ? { target } : {}),
+  };
   return copy;
 }
 

@@ -260,7 +260,15 @@ function enqueueStep(step: any) {
       (entry: any) => entry.eventId === step.eventId && !entry.enrichment,
     );
     if (queued >= inFlight) {
-      queue[queued] = { ...step, enrichment: false };
+      const prevTarget = (queue[queued] as any)?.target;
+      const keepTarget =
+        prevTarget &&
+        !prevTarget.automationId &&
+        prevTarget.name &&
+        prevTarget.name !== "Canvas"
+          ? prevTarget
+          : step.target;
+      queue[queued] = { ...step, target: keepTarget, enrichment: false };
       return;
     }
   }
@@ -627,8 +635,17 @@ async function flush() {
       }
       const size = batch.length > 1 ? batch.length : 1;
       inFlight = size;
+      const isTargetOnly = Boolean(
+        step.enrichment && step.target && !step.window && !step.capture?.postState,
+      );
       try {
         if (size > 1) await api(route + "/batch", { steps: batch });
+        else if (isTargetOnly)
+          await api(route, {
+            eventId: step.eventId,
+            enrichment: true,
+            target: step.target,
+          });
         else if (supportsDelta && step.enrichment && step.capture?.postState)
           await api(route, {
             eventId: step.eventId,
@@ -646,6 +663,7 @@ async function flush() {
             size === 1 &&
             supportsDelta &&
             step.enrichment &&
+            !isTargetOnly &&
             error.status === 400
           ) {
             supportsDelta = false;
@@ -778,14 +796,13 @@ async function startRecorder() {
             update();
             scheduleUpload();
           };
+          // Commit immediately so enrichments and fast follow-up clicks stay in strict order;
+          // patch the step label asynchronously once vision responds.
+          commitCaptured();
           if (clickCrop && session?.role === "assistant") {
-            let committed = false;
-            const finishOnce = () => {
-              if (committed) return;
-              committed = true;
-              commitCaptured();
-            };
-            const fallbackTimer = setTimeout(finishOnce, 2500);
+            const owner = session;
+            const stepEventId = capturedEvent.eventId;
+            const stepRecordingId = recordingId;
             void api("/v1/vision/label-click", {
               imageBase64: clickCrop,
               process: capturedEvent.window.process,
@@ -796,26 +813,56 @@ async function startRecorder() {
                   typeof labeled?.label === "string"
                     ? labeled.label.trim().slice(0, 80)
                     : "";
-                if (name) {
-                  const controlType =
-                    typeof labeled?.controlType === "string" &&
-                    labeled.controlType
-                      ? labeled.controlType.slice(0, 40)
-                      : "Button";
-                  capturedEvent.target = {
-                    ...capturedEvent.target,
-                    name,
-                    controlType,
-                  };
+                if (!name || session !== owner) return;
+                const rawType =
+                  typeof labeled?.controlType === "string"
+                    ? labeled.controlType
+                    : "Button";
+                const controlType = [
+                  "Button",
+                  "MenuItem",
+                  "TabItem",
+                  "ListItem",
+                ].includes(rawType)
+                  ? rawType
+                  : "Button";
+                const nextTarget = { automationId: "", name, controlType };
+                if (recordingId !== stepRecordingId) {
+                  // Recording already stopped while vision was in flight; patch the server record directly.
+                  void api("/v1/recordings/" + stepRecordingId + "/steps", {
+                    eventId: stepEventId,
+                    enrichment: true,
+                    target: nextTarget,
+                  }).catch(() => {});
+                  return;
                 }
+                const local = recordedEvents.find(
+                  (e: any) => e.eventId === stepEventId,
+                );
+                if (local) local.target = nextTarget;
+                const queued = queue.findIndex(
+                  (e: any) => e.eventId === stepEventId && !e.enrichment,
+                );
+                if (queued >= inFlight) {
+                  (queue[queued] as any).target = nextTarget;
+                } else {
+                  queue.push({
+                    eventId: stepEventId,
+                    enrichment: true,
+                    target: nextTarget,
+                  });
+                }
+                scheduleRecorderSave();
+                update();
+                if (stopRequested) void flush().catch(() => {});
+                else scheduleUpload();
               })
-              .catch(() => {})
-              .finally(() => {
-                clearTimeout(fallbackTimer);
-                finishOnce();
+              .catch((error: unknown) => {
+                console.warn(
+                  "[vision-label]",
+                  error instanceof Error ? error.message : String(error),
+                );
               });
-          } else {
-            commitCaptured();
           }
         }
         if (row.kind === "error") {
@@ -1595,7 +1642,7 @@ function handleMqttMessage(topic: string, raw: Buffer, grant: MqttGrant) {
       msg.kind === "enrichment" &&
       typeof msg.recordingId === "string" &&
       typeof msg.eventId === "string" &&
-      msg.postState
+      (msg.postState || msg.target)
     ) {
       const cache = studentCache;
       if (cache && cache.recordingId === msg.recordingId) {
@@ -1603,6 +1650,7 @@ function handleMqttMessage(topic: string, raw: Buffer, grant: MqttGrant) {
           cache.steps,
           msg.eventId,
           msg.postState,
+          msg.target,
         );
         if (updated) {
           studentCache = { ...cache, steps: updated };
@@ -3210,6 +3258,7 @@ async function guide(input: any) {
     }
     return targetSnapshot;
   };
+  let toolGroupNote = "";
   if (target && inferred) {
     if (resolution.resolved) {
       effectiveTarget = inferred;
@@ -3226,6 +3275,14 @@ async function guide(input: any) {
         effectiveTarget = inferred;
         effectivePointNorm = null;
         effectiveBboxNorm = fromSnap.bboxNorm;
+        if (
+          fromSnap.strategy === "snapshot-tool-group" &&
+          fromSnap.matchedName &&
+          inferred.name &&
+          fromSnap.matchedName.toLowerCase() !== inferred.name.toLowerCase()
+        ) {
+          toolGroupNote = `Click "${fromSnap.matchedName}" (or its dropdown arrow) and select "${inferred.name}".`;
+        }
         resolution = {
           resolved: true,
           strategy: fromSnap.strategy,
@@ -3256,6 +3313,15 @@ async function guide(input: any) {
     );
     if (fromSnap) {
       effectiveBboxNorm = fromSnap.bboxNorm;
+      const wantName = String(command.step.target?.name || "").trim();
+      if (
+        fromSnap.strategy === "snapshot-tool-group" &&
+        fromSnap.matchedName &&
+        wantName &&
+        fromSnap.matchedName.toLowerCase() !== wantName.toLowerCase()
+      ) {
+        toolGroupNote = `Click "${fromSnap.matchedName}" (or its dropdown arrow) and select "${wantName}".`;
+      }
       resolution = {
         resolved: true,
         strategy: fromSnap.strategy,
@@ -3344,7 +3410,9 @@ async function guide(input: any) {
     };
   }
   const clearSay =
-    prerequisiteNote || buildStepInstruction(command.step, inferred, command.say);
+    prerequisiteNote ||
+    toolGroupNote ||
+    buildStepInstruction(command.step, inferred, command.say);
   if (resolution.resolved) {
     updateGuideGeometry(
       resolution.bounds,

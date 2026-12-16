@@ -4,6 +4,7 @@ import {
   inferActivatedTarget,
   matchStudentElement,
   findPrerequisiteTab,
+  detectActiveTool,
   buildStepInstruction,
   isMeaninglessCoarseClick,
   normalizeStepFlow,
@@ -283,6 +284,30 @@ test('inferActivatedTarget returns null when preState is empty (no phantom Desig
   );
   assert.ok(swatch);
   assert.equal(swatch.strategy, 'snapshot-color-swatch');
+});
+
+test('Figma Polygon/Triangle slot exposes matchedName and detectActiveTool ignores Design tab outside Paint', () => {
+  const win = { x: 0, y: 0, width: 1920, height: 1080 };
+  const elements = [{ role: 'Button', name: 'Rectangle', enabled: true, boundsNorm: [0.45, 0.91, 0.02, 0.03] }];
+  const poly = matchStudentElement({ automationId: '', name: 'Polygon', controlType: 'MenuItem' }, elements, win);
+  assert.equal(poly?.strategy, 'snapshot-tool-group');
+  assert.equal(poly?.matchedName, 'Rectangle');
+  const tri = matchStudentElement({ automationId: '', name: 'Triangle', controlType: 'Button' }, elements, win);
+  assert.equal(tri?.strategy, 'snapshot-tool-group');
+  assert.equal(
+    detectActiveTool({
+      window: { process: 'chrome' },
+      capture: { preState: { elements: [{ role: 'TabItem', name: 'Design', selected: true }, { role: 'Button', name: 'Polygon', checkedValue: true }] } },
+    }),
+    'Polygon',
+  );
+  assert.equal(
+    detectActiveTool({
+      window: { process: 'chrome' },
+      capture: { preState: { elements: [{ role: 'TabItem', name: 'Design', selected: true }] } },
+    }),
+    '',
+  );
 });
 
 

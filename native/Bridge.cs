@@ -91,17 +91,23 @@ class Bridge {
     }catch{}
     return best;
   }
+  static AutomationElement BrowserScope(IntPtr h,AutomationElement rootEl){
+    try{if(IsBrowserProcess(ProcessName(h))){var doc=BestDocument(rootEl);if(doc!=null)return doc;}}catch{}
+    return rootEl;
+  }
+  static bool IsCoarseType(ControlType type){
+    return type==ControlType.Window||type==ControlType.Document||type==ControlType.Pane||type==ControlType.Custom||type==ControlType.Group;
+  }
   static Dictionary<string,object> State(IntPtr h){
     if(!Allowed(h))throw new InvalidOperationException("Window is outside capture scope.");
     var names=new List<string>();var elements=new List<object>();
     var rootEl=AutomationElement.FromHandle(h);
     var root=rootEl.Current.BoundingRectangle;
-    var scopeEl=rootEl;
     bool browser=IsBrowserProcess(ProcessName(h));
-    try{if(browser){var doc=BestDocument(rootEl);if(doc!=null)scopeEl=doc;}}catch{}
+    var scopeEl=browser?BrowserScope(h,rootEl):rootEl;
     var cache=new CacheRequest();
     foreach(var property in new[]{AutomationElement.IsOffscreenProperty,AutomationElement.IsPasswordProperty,AutomationElement.ControlTypeProperty,AutomationElement.NameProperty,AutomationElement.BoundingRectangleProperty,AutomationElement.AutomationIdProperty,AutomationElement.IsEnabledProperty})cache.Add(property);
-    foreach(AutomationElement e in VisibleControls(scopeEl,false,800,cache)){
+    foreach(AutomationElement e in VisibleControls(scopeEl,false,browser?2000:1200,cache)){
       try{var c=e.Cached;if(c.IsOffscreen||c.IsPassword||!SnapshotControl(c.ControlType)||(browser&&c.ControlType==ControlType.ListItem))continue;
         string name=Label(c.Name);if(name!=""&&!names.Contains(name))names.Add(name);
         var b=c.BoundingRectangle;object bounds=null;if(root.Width>0&&root.Height>0&&b.Width>0&&b.Height>0)bounds=new double[]{Math.Max(0,Math.Min(1,(b.X-root.X)/root.Width)),Math.Max(0,Math.Min(1,(b.Y-root.Y)/root.Height)),Math.Max(0,Math.Min(1,b.Width/root.Width)),Math.Max(0,Math.Min(1,b.Height/root.Height))};
@@ -160,18 +166,24 @@ class Bridge {
   }
   static IEnumerable<AutomationElement> VisibleControls(AutomationElement root,bool skipDocuments=false,int limit=800,CacheRequest cache=null){
     var walker=TreeWalker.ControlViewWalker;
-    var remaining=new Stack<AutomationElement>();
-    var next=cache==null?walker.GetFirstChild(root):walker.GetFirstChild(root,cache);
-    while(limit-- > 0&&(next!=null||remaining.Count>0)){
-      if(next==null)next=remaining.Pop();
-      var element=next;
-      next=cache==null?walker.GetNextSibling(element):walker.GetNextSibling(element,cache);
-      var c=cache==null?element.Current:element.Cached;
+    var queue=new Queue<AutomationElement>();
+    int maxQueue=Math.Max(64,limit*2);
+    try{
+      var first=cache==null?walker.GetFirstChild(root):walker.GetFirstChild(root,cache);
+      while(first!=null&&queue.Count<maxQueue){queue.Enqueue(first);first=cache==null?walker.GetNextSibling(first):walker.GetNextSibling(first,cache);}
+    }catch{}
+    while(limit-- > 0&&queue.Count>0){
+      var element=queue.Dequeue();
+      AutomationElement.AutomationElementInformation c;
+      try{c=cache==null?element.Current:element.Cached;}catch{continue;}
       if(c.IsOffscreen)continue;
       yield return element;
       if(skipDocuments&&c.ControlType==ControlType.Document)continue;
-      var child=cache==null?walker.GetFirstChild(element):walker.GetFirstChild(element,cache);
-      if(child!=null){if(next!=null)remaining.Push(next);next=child;}
+      if(queue.Count>=maxQueue)continue;
+      try{
+        var child=cache==null?walker.GetFirstChild(element):walker.GetFirstChild(element,cache);
+        while(child!=null&&queue.Count<maxQueue){queue.Enqueue(child);child=cache==null?walker.GetNextSibling(child):walker.GetNextSibling(child,cache);}
+      }catch{}
     }
   }
   static string BrowserUrl(IntPtr h,string process){
@@ -204,8 +216,8 @@ class Bridge {
   static bool Editable(ControlType type){return type==ControlType.Edit||type==ControlType.ComboBox||type==ControlType.Document;}
   static bool SnapshotControl(ControlType type){
     return type==ControlType.Button||type==ControlType.CheckBox||type==ControlType.RadioButton||
-      type==ControlType.TabItem||type==ControlType.MenuItem||type==ControlType.SplitButton||
-      type==ControlType.Slider||type==ControlType.ListItem||type==ControlType.ToolBar;
+      type==ControlType.TabItem||type==ControlType.MenuItem||type==ControlType.Menu||type==ControlType.ComboBox||
+      type==ControlType.SplitButton||type==ControlType.Slider||type==ControlType.ListItem||type==ControlType.ToolBar;
   }
   static void Write(object value){Console.WriteLine(Json.Serialize(value));Console.Out.Flush();}
   static bool Allowed(IntPtr h){try{string p=ProcessName(h).ToLowerInvariant();return h!=IntPtr.Zero&&IsWindowVisible(h)&&!Regex.IsMatch(p,@"^(lighthouse|electron|lighthousebridge|1password|bitwarden|keepass.*|credentialuibroker|logiidentity|dashlane|outlook|olk|slack|whatsapp)$")&&(!IsBrowserProcess(p)||!Regex.IsMatch(Title(h),@"\b(incognito|inprivate|private browsing|penyamaran|gmail|outlook|proton mail|slack|whatsapp|internet banking|1password|bitwarden|sign in|log in)\b",RegexOptions.IgnoreCase));}catch{return false;}}
@@ -249,29 +261,34 @@ class Bridge {
     }catch(EntryPointNotFoundException){}
     return Math.Abs(second.x-first.x)*2<=size.Width&&Math.Abs(second.y-first.y)*2<=size.Height;
   }
-  static string CaptureClickCrop(Point p){
+  static string EncodeJpeg(System.Drawing.Bitmap bmp,long quality){
+    using(var ms=new System.IO.MemoryStream()){
+      var codec=Array.Find(System.Drawing.Imaging.ImageCodecInfo.GetImageEncoders(),c=>c.MimeType=="image/jpeg");
+      if(codec!=null){
+        var ep=new System.Drawing.Imaging.EncoderParameters(1);
+        ep.Param[0]=new System.Drawing.Imaging.EncoderParameter(System.Drawing.Imaging.Encoder.Quality,quality);
+        bmp.Save(ms,codec,ep);
+      }else{
+        bmp.Save(ms,System.Drawing.Imaging.ImageFormat.Jpeg);
+      }
+      return ms.Length>28000?null:Convert.ToBase64String(ms.ToArray());
+    }
+  }
+  static string CaptureClickCrop(Point p,IntPtr win){
     try{
-      int w=180,h=120;
+      double scale=1.0;
+      try{uint dpi=GetDpiForWindow(win);if(dpi>0)scale=Math.Max(1.0,Math.Min(2.5,dpi/96.0));}catch(EntryPointNotFoundException){}
+      int w=(int)Math.Round(260*scale),h=(int)Math.Round(170*scale),r=(int)Math.Round(18*scale);
       int left=p.x-w/2,top=p.y-h/2;
       using(var bmp=new System.Drawing.Bitmap(w,h,System.Drawing.Imaging.PixelFormat.Format24bppRgb)){
         using(var g=System.Drawing.Graphics.FromImage(bmp)){
           g.CopyFromScreen(left,top,0,0,new System.Drawing.Size(w,h),System.Drawing.CopyPixelOperation.SourceCopy);
+          // Thin ring wider than typical 16-20px icons so the clicked glyph stays unobstructed.
           using(var pen=new System.Drawing.Pen(System.Drawing.Color.FromArgb(220,51,128,255),2)){
-            g.DrawEllipse(pen,w/2-9,h/2-9,18,18);
+            g.DrawEllipse(pen,w/2-r,h/2-r,r*2,r*2);
           }
         }
-        using(var ms=new System.IO.MemoryStream()){
-          var codec=Array.Find(System.Drawing.Imaging.ImageCodecInfo.GetImageEncoders(),c=>c.MimeType=="image/jpeg");
-          if(codec!=null){
-            var ep=new System.Drawing.Imaging.EncoderParameters(1);
-            ep.Param[0]=new System.Drawing.Imaging.EncoderParameter(System.Drawing.Imaging.Encoder.Quality,68L);
-            bmp.Save(ms,codec,ep);
-          }else{
-            bmp.Save(ms,System.Drawing.Imaging.ImageFormat.Jpeg);
-          }
-          if(ms.Length>28000)return null;
-          return Convert.ToBase64String(ms.ToArray());
-        }
+        return EncodeJpeg(bmp,68L)??EncodeJpeg(bmp,45L);
       }
     }catch{return null;}
   }
@@ -280,14 +297,19 @@ class Bridge {
     bool needWalk=element==null||!InWindow(element);
     if(!needWalk&&!drag){
       try{
-        var eb=element.Current.BoundingRectangle;
+        var ec=element.Current;
+        var eb=ec.BoundingRectangle;
         var rb=AutomationElement.FromHandle(win).Current.BoundingRectangle;
-        if(rb.Width>0&&rb.Height>0&&eb.Width*eb.Height>0.5*rb.Width*rb.Height)needWalk=true;
+        if(IsCoarseType(ec.ControlType)||(rb.Width>0&&rb.Height>0&&eb.Width*eb.Height>0.5*rb.Width*rb.Height))needWalk=true;
       }catch{needWalk=true;}
     }
     if(needWalk){
       AutomationElement bestNamed=null,bestAny=null;double namedArea=Double.MaxValue,anyArea=Double.MaxValue;
-      foreach(AutomationElement candidate in VisibleControls(AutomationElement.FromHandle(win))){
+      var rootEl=AutomationElement.FromHandle(win);
+      var scopeEl=BrowserScope(win,rootEl);
+      var candidates=new List<AutomationElement>(VisibleControls(scopeEl,false,1600));
+      if(scopeEl!=rootEl)candidates.AddRange(VisibleControls(rootEl,true,400));
+      foreach(AutomationElement candidate in candidates){
         try{
           var c=candidate.Current;var b=c.BoundingRectangle;
           if(c.IsOffscreen||c.IsPassword||b.Width<=0||b.Height<=0||!b.Contains(p.x,p.y))continue;
@@ -462,27 +484,32 @@ class Bridge {
             Stroke.Clear();Stroke.Add(item.Item2.point);
             if(!Follow){
               if(RecordAll)Window=item.Item3;
+              // Grab crop before slow cross-process UIA walks so dropdown menus are still open; discard for password fields or exact UIA controls.
+              string instantCrop=Allowed(Window)?CaptureClickCrop(item.Item2.point,Window):null;
               try{
                 var downEl=ResolveClickElement(item.Item2.point,Window,false);
-                if(downEl!=null&&InWindow(downEl)&&!downEl.Current.IsPassword){
-                  var dt=Target(downEl);
-                  string dType=(string)dt["controlType"];
-                  string dName=(string)dt["name"];
-                  string dId=(string)dt["automationId"];
-                  var deb=downEl.Current.BoundingRectangle;
-                  var drb=AutomationElement.FromHandle(Window).Current.BoundingRectangle;
-                  bool dHuge=drb.Width>0&&drb.Height>0&&deb.Width*deb.Height>0.5*drb.Width*drb.Height;
-                  bool dCoarse=dType=="Window"||dType=="Document"||dHuge||(dName==""&&dId=="");
-                  if(!dCoarse&&(dName!=""||dId!="")){
-                    PressedTarget=dt;
-                    PressedDetails=Details(downEl);
-                  }else{
-                    PressedCrop=CaptureClickCrop(item.Item2.point);
+                if(downEl!=null&&InWindow(downEl)){
+                  if(downEl.Current.IsPassword){instantCrop=null;}
+                  else{
+                    var dt=Target(downEl);
+                    string dType=(string)dt["controlType"];
+                    string dName=(string)dt["name"];
+                    string dId=(string)dt["automationId"];
+                    var deb=downEl.Current.BoundingRectangle;
+                    var drb=AutomationElement.FromHandle(Window).Current.BoundingRectangle;
+                    bool dHuge=drb.Width>0&&drb.Height>0&&deb.Width*deb.Height>0.5*drb.Width*drb.Height;
+                    bool dCoarse=dType=="Window"||dType=="Document"||dType=="Pane"||dType=="Custom"||dType=="Group"||dType=="ToolBar"||dType=="Image"||dHuge||(dName==""&&dId=="");
+                    if(!dCoarse&&(dName!=""||dId!="")){
+                      PressedTarget=dt;
+                      PressedDetails=Details(downEl);
+                    }else{
+                      PressedCrop=instantCrop;
+                    }
                   }
-                }else if(downEl==null||!downEl.Current.IsPassword){
-                  PressedCrop=CaptureClickCrop(item.Item2.point);
+                }else if(downEl==null){
+                  PressedCrop=instantCrop;
                 }
-              }catch{}
+              }catch{PressedCrop=null;}
             }
             continue;
           }
@@ -520,7 +547,7 @@ class Bridge {
                 var eb=c.BoundingRectangle;
                 var rb=AutomationElement.FromHandle(Window).Current.BoundingRectangle;
                 bool huge=rb.Width>0&&rb.Height>0&&eb.Width*eb.Height>0.5*rb.Width*rb.Height;
-                coarse=c.ControlType==ControlType.Window||c.ControlType==ControlType.Document||huge||(c.AutomationId==""&&c.Name=="");
+                coarse=IsCoarseType(c.ControlType)||c.ControlType==ControlType.ToolBar||c.ControlType==ControlType.Image||huge||(c.AutomationId==""&&c.Name=="");
               }catch{coarse=true;}
             }
             if(coarse){
@@ -620,7 +647,9 @@ class Bridge {
         if(exact.Count>0){var match=Disambiguate(exact,t,root);strategy=match==null?null:"automationId";return match;}
       }catch{}
     }
-    var all=VisibleControls(root,false,locationScanLimit);
+    var scope=BrowserScope(Window,root);
+    var all=new List<AutomationElement>(VisibleControls(scope,false,locationScanLimit));
+    if(scope!=root)all.AddRange(VisibleControls(root,true,400));
     if(t["automationId"]=="__document__" && t["controlType"]=="Document") {
       AutomationElement best=null;double bestArea=0;
       foreach(AutomationElement e in all) {
