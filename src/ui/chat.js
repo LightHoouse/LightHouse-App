@@ -1,8 +1,8 @@
 const $ = id => document.getElementById(id);
 const api = window.lighthouse;
 const measure = document.createElement('canvas').getContext('2d');
-let busy = false, activeRequest, autoNextTimer, canContinueStep = false;
-function clearAutoNext(){if(autoNextTimer){clearTimeout(autoNextTimer);autoNextTimer=undefined;}}
+let busy = false, activeRequest, autoNextTimer, autoRetryTimer, autoRetryCount = 0, canContinueStep = false;
+function clearAutoNext(){if(autoNextTimer){clearTimeout(autoNextTimer);autoNextTimer=undefined;}if(autoRetryTimer){clearTimeout(autoRetryTimer);autoRetryTimer=undefined;}}
 const plain = text => String(text || '').replace(/\*\*([^*]+)\*\*/g, '$1');
 function scrollBottom() {
   const box = $('messages');
@@ -39,13 +39,36 @@ function message(text, kind) {
 function targetHint(result) {
   return result.event === 'dragDrop' ? 'Press, hold, and drag along the blue cursor' : result.event === 'keypress' ? 'Press ' + result.shortcut : result.event === 'scroll' ? (result.shortcut ? result.shortcut + ' + scroll along the blue cursor' : 'Scroll in the direction of the blue cursor') : 'Click the target pointed to by the blue cursor';
 }
+function scheduleAutoRetry(row){
+ if(autoRetryTimer)clearTimeout(autoRetryTimer);
+ if(!canContinueStep||autoRetryCount>=25)return;
+ autoRetryTimer=setTimeout(async()=>{
+  autoRetryTimer=undefined;
+  if(!canContinueStep||busy)return;
+  autoRetryCount++;
+  try{
+   const guided=await api.guide({continueGuide:true});
+   if(guided&&guided.resolved){
+    canContinueStep=false;autoRetryCount=0;
+    row.querySelectorAll('.continue-hint,.response-note').forEach(el=>el.remove());
+    const label=document.createElement('span');label.className='target-found';label.textContent=targetHint(guided);row.append(label);
+    setGuiding(true);void fit();
+    return;
+   }
+   if(guided&&guided.canContinue){scheduleAutoRetry(row);}
+   else{canContinueStep=false;row.querySelectorAll('.continue-hint').forEach(el=>el.remove());}
+  }catch{canContinueStep=false;}
+ },1200);
+}
 function addContinue(row,result){
  canContinueStep=Boolean(result&&result.canContinue);
  if(!canContinueStep)return;
+ autoRetryCount=0;
  const hint=document.createElement('span');
  hint.className='target-found continue-hint';
- hint.textContent='Press Enter or Alt + Shift + N to retry this step';
+ hint.textContent='Waiting for target to appear...';
  row.append(hint);
+ scheduleAutoRetry(row);
 }
 async function advanceStep(continueGuide=false) {
   clearAutoNext();
