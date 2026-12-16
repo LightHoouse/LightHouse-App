@@ -85,8 +85,9 @@ class Bridge {
   static AutomationElement BestDocument(AutomationElement rootEl){
     AutomationElement best=null;double bestArea=0;
     try{
-      foreach(AutomationElement d in VisibleControls(rootEl,true,250)){
-        try{var dc=d.Current;if(dc.ControlType!=ControlType.Document||dc.IsOffscreen)continue;var db=dc.BoundingRectangle;double da=db.Width*db.Height;if(db.Width>0&&db.Height>0&&da>bestArea){best=d;bestArea=da;}}catch{}
+      var docs=rootEl.FindAll(TreeScope.Descendants,new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Document));
+      foreach(AutomationElement d in docs){
+        try{var dc=d.Current;if(dc.IsOffscreen)continue;var db=dc.BoundingRectangle;double da=db.Width*db.Height;if(db.Width>0&&db.Height>0&&da>bestArea){best=d;bestArea=da;}}catch{}
       }
     }catch{}
     return best;
@@ -291,6 +292,41 @@ class Bridge {
         return EncodeJpeg(bmp,68L)??EncodeJpeg(bmp,45L);
       }
     }catch{return null;}
+  }
+  static Dictionary<string,object> ResolveFromPrior(IntPtr win,Point p,out double[] matchedBbox){
+    matchedBbox=null;
+    Dictionary<string,object> pre;
+    if(!Prior.TryGetValue(win.ToInt64(),out pre)||pre==null||!pre.ContainsKey("elements"))return null;
+    Rect wr;if(!GetWindowRect(win,out wr)||wr.right<=wr.left||wr.bottom<=wr.top)return null;
+    double nx=(double)(p.x-wr.left)/(wr.right-wr.left);
+    double ny=(double)(p.y-wr.top)/(wr.bottom-wr.top);
+    var els=pre["elements"] as System.Collections.IEnumerable;
+    if(els==null)return null;
+    Dictionary<string,object> best=null;double bestArea=Double.MaxValue;
+    double tol=0.005;
+    foreach(var item in els){
+      try{
+        var t=item.GetType();
+        var bp=t.GetProperty("boundsNorm");
+        var b=bp!=null?bp.GetValue(item,null) as double[]:null;
+        if(b==null||b.Length!=4||b[2]<=0||b[3]<=0)continue;
+        if(nx<b[0]-tol||nx>b[0]+b[2]+tol||ny<b[1]-tol||ny>b[1]+b[3]+tol)continue;
+        var np=t.GetProperty("name");var ip=t.GetProperty("automationId");var rp=t.GetProperty("role");
+        string name=(np!=null?np.GetValue(item,null) as string:null)??"";
+        string id=(ip!=null?ip.GetValue(item,null) as string:null)??"";
+        string role=(rp!=null?rp.GetValue(item,null) as string:null)??"Button";
+        if(name==""&&id=="")continue;
+        if(role=="Window"||role=="Document"||role=="Pane"||role=="Group")continue;
+        double area=b[2]*b[3];
+        if(area>=0.25)continue;
+        if(area<bestArea){
+          bestArea=area;
+          matchedBbox=b;
+          best=new Dictionary<string,object>{{"automationId",id},{"name",name},{"controlType",role}};
+        }
+      }catch{}
+    }
+    return best;
   }
   static AutomationElement ResolveClickElement(Point p,IntPtr win,bool drag){
     var element=AutomationElement.FromPoint(new System.Windows.Point(p.x,p.y));
@@ -512,11 +548,25 @@ class Bridge {
                       PressedTarget=dt;
                       PressedDetails=Details(downEl);
                     }else{
-                      PressedCrop=instantCrop;
+                      double[] priorBbox;
+                      var priorTarget=ResolveFromPrior(Window,item.Item2.point,out priorBbox);
+                      if(priorTarget!=null){
+                        PressedTarget=priorTarget;
+                        PressedDetails=new {className="",ancestors=new object[0],supportedPatterns=new string[0],enabled=true,bboxNorm=priorBbox,appVersion=AppVersion(Window)};
+                      }else{
+                        PressedCrop=instantCrop;
+                      }
                     }
                   }
                 }else if(downEl==null){
-                  PressedCrop=instantCrop;
+                  double[] priorBbox;
+                  var priorTarget=ResolveFromPrior(Window,item.Item2.point,out priorBbox);
+                  if(priorTarget!=null){
+                    PressedTarget=priorTarget;
+                    PressedDetails=new {className="",ancestors=new object[0],supportedPatterns=new string[0],enabled=true,bboxNorm=priorBbox,appVersion=AppVersion(Window)};
+                  }else{
+                    PressedCrop=instantCrop;
+                  }
                 }
               }catch{PressedCrop=null;}
             }
