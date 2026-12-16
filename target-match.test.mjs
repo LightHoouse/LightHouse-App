@@ -257,5 +257,33 @@ test('findPrerequisiteTab detects mismatched active tab generically (Figma Agent
   assert.equal(plan.length, 1);
 });
 
+test('inferActivatedTarget returns null when preState is empty (no phantom Design tab) and matches Solid color hex prefix', () => {
+  const stepNoPre = {
+    event: 'click',
+    pointNorm: [0.398, 0.963],
+    target: { automationId: 'RootWebArea', name: '', controlType: 'Document' },
+    capture: {
+      details: { bboxNorm: [0.007, 0.094, 0.986, 0.895] },
+      preState: { elements: [] },
+      postState: {
+        elements: [
+          { role: 'RadioButton', name: 'Design', selected: true, boundsNorm: [0.42, 0.93, 0.02, 0.03] },
+          { role: 'Button', name: 'Move', checkedValue: true, boundsNorm: [0.35, 0.93, 0.02, 0.03] },
+        ],
+      },
+    },
+  };
+  assert.equal(inferActivatedTarget(stepNoPre), null);
+
+  const win = { x: 0, y: 0, width: 1920, height: 1080 };
+  const swatch = matchStudentElement(
+    { automationId: '', name: 'Solid color hex: 17EB25', controlType: 'Button' },
+    [{ role: 'Button', name: 'Solid color hex: D9D9D9', enabled: true, boundsNorm: [0.85, 0.72, 0.01, 0.02] }],
+    win,
+  );
+  assert.ok(swatch);
+  assert.equal(swatch.strategy, 'snapshot-color-swatch');
+});
+
 
 

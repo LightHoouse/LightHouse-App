@@ -74,6 +74,8 @@ export function inferActivatedTarget(step: any): TargetSpec | null {
   const post: SnapshotElement[] = Array.isArray(step?.capture?.postState?.elements) ? step.capture.postState.elements : [];
   if (!post.length) return null;
   const pre: SnapshotElement[] = Array.isArray(step?.capture?.preState?.elements) ? step.capture.preState.elements : [];
+  // Cannot diff state transitions without a preState snapshot; otherwise already-selected tabs (e.g. Figma "Design") look newly clicked.
+  if (!pre.length) return null;
   const preMap = new Map<string, SnapshotElement>();
   for (const el of pre) preMap.set(elementKey(el), el);
 
@@ -85,18 +87,17 @@ export function inferActivatedTarget(step: any): TargetSpec | null {
     const role = String(el?.role || '').trim();
     if (!name && !automationId) continue;
     const prev = preMap.get(elementKey(el));
-    const becameSelected = el.selected === true && prev?.selected !== true;
-    const becameChecked = el.checkedValue === true && prev?.checkedValue !== true;
-    const becameExpanded = el.expanded === true && prev?.expanded !== true;
+    if (!prev) continue;
+    const becameSelected = el.selected === true && prev.selected !== true;
+    const becameChecked = el.checkedValue === true && prev.checkedValue !== true;
+    const becameExpanded = el.expanded === true && prev.expanded !== true;
     if (!becameSelected && !becameChecked && !becameExpanded) continue;
-    // Skip newly-rendered checkboxes (e.g. layer "Toggle visibility") that did not exist before the click.
-    if (!prev && becameChecked && role === 'CheckBox') continue;
-    // When we have the exact click point and element bounds, reject distant side-effects (e.g. sidebar layers).
+    // When we have the exact click point and element bounds, reject distant side-effects (e.g. sidebar layers or Design tab).
     if (clickPt && Array.isArray(el.boundsNorm) && el.boundsNorm.length === 4) {
       const [nx, ny, nw, nh] = el.boundsNorm;
       const dx = Math.max(nx - clickPt[0], 0, clickPt[0] - (nx + nw));
       const dy = Math.max(ny - clickPt[1], 0, clickPt[1] - (ny + nh));
-      if (Math.hypot(dx, dy) > 0.15) continue;
+      if (Math.hypot(dx, dy) > 0.08) continue;
     }
     let score = becameSelected || becameChecked ? 100 : 50;
     if (INTERACTIVE_ROLES.has(role)) score += 20;
@@ -150,6 +151,9 @@ export function matchStudentElement(
     } else if (wantName && name && wantName.length >= 3 && (name.includes(wantName) || wantName.includes(name))) {
       score = 60;
       strategy = 'snapshot-name-partial';
+    } else if (wantName.startsWith('solid color hex:') && name.startsWith('solid color hex:')) {
+      score = 55;
+      strategy = 'snapshot-color-swatch';
     } else if (wantName && name && sameToolGroup(wantName, name) && INTERACTIVE_ROLES.has(el.role || '') && b[2] * b[3] < 0.05) {
       score = 45;
       strategy = 'snapshot-tool-group';

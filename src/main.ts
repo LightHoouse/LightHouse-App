@@ -761,7 +761,31 @@ async function startRecorder() {
             update();
             return;
           }
+          const commitCaptured = () => {
+            enqueueStep(capturedEvent);
+            mergeEvent(recordedEvents, capturedEvent);
+            if (row.kind === "step") {
+              captured++;
+              lastEvent = row.step.event;
+              lastAction = {
+                event: row.step.event,
+                key: row.step.key || null,
+                modifiers: row.step.modifiers || [],
+                timestamp: row.step.timestamp || Date.now(),
+              };
+            }
+            scheduleRecorderSave();
+            update();
+            scheduleUpload();
+          };
           if (clickCrop && session?.role === "assistant") {
+            let committed = false;
+            const finishOnce = () => {
+              if (committed) return;
+              committed = true;
+              commitCaptured();
+            };
+            const fallbackTimer = setTimeout(finishOnce, 2500);
             void api("/v1/vision/label-click", {
               imageBase64: clickCrop,
               process: capturedEvent.window.process,
@@ -772,44 +796,27 @@ async function startRecorder() {
                   typeof labeled?.label === "string"
                     ? labeled.label.trim().slice(0, 80)
                     : "";
-                if (!name) return;
-                const controlType =
-                  typeof labeled?.controlType === "string" && labeled.controlType
-                    ? labeled.controlType.slice(0, 40)
-                    : "Button";
-                capturedEvent.target = {
-                  ...capturedEvent.target,
-                  name,
-                  controlType,
-                };
-                const savedIdx = recordedEvents.findIndex(
-                  (e: any) => e.eventId === capturedEvent.eventId,
-                );
-                if (savedIdx >= 0) {
-                  recordedEvents[savedIdx] = {
-                    ...recordedEvents[savedIdx],
-                    target: capturedEvent.target,
+                if (name) {
+                  const controlType =
+                    typeof labeled?.controlType === "string" &&
+                    labeled.controlType
+                      ? labeled.controlType.slice(0, 40)
+                      : "Button";
+                  capturedEvent.target = {
+                    ...capturedEvent.target,
+                    name,
+                    controlType,
                   };
                 }
-                scheduleRecorderSave();
               })
-              .catch(() => {});
+              .catch(() => {})
+              .finally(() => {
+                clearTimeout(fallbackTimer);
+                finishOnce();
+              });
+          } else {
+            commitCaptured();
           }
-          enqueueStep(capturedEvent);
-          mergeEvent(recordedEvents, capturedEvent);
-          if (row.kind === "step") {
-            captured++;
-            lastEvent = row.step.event;
-            lastAction = {
-              event: row.step.event,
-              key: row.step.key || null,
-              modifiers: row.step.modifiers || [],
-              timestamp: row.step.timestamp || Date.now(),
-            };
-          }
-          scheduleRecorderSave();
-          update();
-          scheduleUpload();
         }
         if (row.kind === "error") {
           recordError = row.error;
