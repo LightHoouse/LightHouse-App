@@ -68,6 +68,12 @@ export type UpdateInfo = {
   latest: string | null;
   available: boolean;
   checkedAt: number | null;
+  assetName?: string | null;
+  downloadUrl?: string | null;
+  checksumUrl?: string | null;
+  assetSize?: number | null;
+  stage?: "idle" | "checking" | "downloading" | "verifying" | "installing" | "error";
+  progress?: number;
   error?: string;
 };
 

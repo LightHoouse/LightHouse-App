@@ -1,6 +1,29 @@
 const $=id=>document.getElementById(id),api=window.lighthouse;let mode='join',current,busy=false,page='home',classroom,selectedMember;
 function setMode(value){mode=value;for(const kind of ['join','create']){$(`${kind}-tab`).setAttribute('aria-selected',String(kind===mode));$(`${kind}-fields`).hidden=kind!==mode;}$('enter').replaceChildren(document.createTextNode(mode==='join'?'Join ':'Create group '),Object.assign(document.createElement('span'),{textContent:'\u2197'}));$('entry-note').textContent=mode==='join'?'Your lab assistant sees your name, local IP, questions, and how far you are in the tutorial. Lighthouse checks your clicks against the assistant\'s steps on this PC; what you type or see is never sent.':'Record a demonstration session. Typed text is never stored.';$('error').textContent='';}
-function state(s){current=s;if(s.version)$('app-version').textContent='Lighthouse v'+s.version;if(s.update){$('update-status').textContent=s.update.error||(!s.update.checkedAt?'Not checked yet':s.update.available?'Available: v'+s.update.latest:s.update.latest?'Up to date (v'+s.update.latest+')':'Not checked yet');$('open-update').textContent='Open official downloads';}$('recordings-nav').hidden=s.session?.role!=='assistant';$('settings-nav').hidden=false;$('manage-nav').hidden=s.session?.role!=='assistant';if(page!=='home')return;$('welcome').hidden=!!s.session;$('room').hidden=!s.session;if(!s.session)return;const owner=s.session.role==='assistant';$('role').textContent=owner?'LAB ASSISTANT':'CONNECTED';$('group-title').textContent=s.session.group.name;$('group-code').textContent=s.session.group.code;$('close-group').hidden=!owner;$('ask-setting').hidden=!owner;$('return-recorder').hidden=!owner;$('open-chat').hidden=owner;$('ask-help').hidden=owner;$('ask-help-label').textContent=s.helpRequested?'Cancel request for the assistant':'Ask the assistant to come to my desk';$('ask-help').classList.toggle('active',Boolean(s.helpRequested));$('hotkey-note').textContent=owner?'Activity is recorded only while Record is active.':s.hotkey?'Press Alt + L in any application.':'Alt + L is in use by another app. Open chat from here.';}
+function renderUpdate(u){
+ if(!u)return;
+ const status=$('update-status'),btn=$('check-update');
+ const working=u.stage==='checking'||u.stage==='downloading'||u.stage==='verifying'||u.stage==='installing';
+ if(u.stage==='checking')status.textContent='Checking for updates...';
+ else if(u.stage==='downloading')status.textContent='Downloading v'+(u.latest||'')+'... '+(u.progress||0)+'%';
+ else if(u.stage==='verifying')status.textContent='Verifying installer integrity...';
+ else if(u.stage==='installing')status.textContent='Installing v'+(u.latest||'')+' & restarting...';
+ else if(u.error)status.textContent=u.error;
+ else if(!u.checkedAt)status.textContent='Not checked yet';
+ else if(u.available)status.textContent='Update ready: v'+u.latest;
+ else if(u.latest)status.textContent='Up to date (v'+u.latest+')';
+ else status.textContent='Not checked yet';
+ btn.disabled=working;
+ if(u.stage==='downloading')btn.textContent='Downloading '+(u.progress||0)+'%';
+ else if(u.stage==='verifying')btn.textContent='Verifying...';
+ else if(u.stage==='installing')btn.textContent='Installing...';
+ else if(u.stage==='checking')btn.textContent='Checking...';
+ else if(u.available&&u.downloadUrl)btn.textContent='Install v'+u.latest;
+ else btn.textContent='Check for updates';
+ btn.classList.toggle('primary',Boolean(u.available&&u.downloadUrl&&!working));
+ btn.classList.toggle('secondary',!Boolean(u.available&&u.downloadUrl&&!working));
+}
+function state(s){current=s;if(s.version)$('app-version').textContent='Lighthouse v'+s.version;if(s.update)renderUpdate(s.update);$('recordings-nav').hidden=s.session?.role!=='assistant';$('settings-nav').hidden=false;$('manage-nav').hidden=s.session?.role!=='assistant';if(page!=='home')return;$('welcome').hidden=!!s.session;$('room').hidden=!s.session;if(!s.session)return;const owner=s.session.role==='assistant';$('role').textContent=owner?'LAB ASSISTANT':'CONNECTED';$('group-title').textContent=s.session.group.name;$('group-code').textContent=s.session.group.code;$('close-group').hidden=!owner;$('ask-setting').hidden=!owner;$('return-recorder').hidden=!owner;$('open-chat').hidden=owner;$('ask-help').hidden=owner;$('ask-help-label').textContent=s.helpRequested?'Cancel request for the assistant':'Ask the assistant to come to my desk';$('ask-help').classList.toggle('active',Boolean(s.helpRequested));$('hotkey-note').textContent=owner?'Activity is recorded only while Record is active.':s.hotkey?'Press Alt + L in any application.':'Alt + L is in use by another app. Open chat from here.';}
 async function act(fn){if(busy)return;busy=true;$('error').textContent='';$('enter').disabled=true;try{await fn();}catch(e){$('error').textContent=e.message.replace(/^Error invoking remote method '[^']+': Error: /,'');}finally{busy=false;$('enter').disabled=false;}}
 function readLimit(id){const value=$(id).value.trim();return value===''?null:Number(value);}
 async function refresh(){if(!current?.session)return;const g=await api.group();$('member-count').textContent=`${g.members.length} ${g.members.length===1?'person':'people'} in this group`;$('members').replaceChildren(...g.members.map(m=>{const el=document.createElement('span');el.className='person';el.textContent=m.name;return el;}));$('exam-lock').checked=g.group.askEnabled===false;$('ask-setting').classList.toggle('on',g.group.askEnabled===false);$('exam-note').textContent=g.group.askEnabled===false?'On: students get no answers and no guidance. Turn it off when the graded work is over.':'Turn on for graded work. Students get no answers and no guidance until you turn it off.';
@@ -176,5 +199,17 @@ async function openSettings(){appearance=await api.cursor();navigate('settings-p
 
 $('settings-header').onclick=()=>act(openSettings);
 
-$('check-update').onclick=()=>act(async()=>{$('update-status').textContent='Checking for updates...';const result=await api.checkUpdate();state({...current,update:result});});
+$('check-update').onclick=()=>act(async()=>{
+ const existing=current?.update;
+ if(existing?.available&&existing?.downloadUrl){
+  await api.installUpdate();
+  return;
+ }
+ $('update-status').textContent='Checking for updates...';
+ const result=await api.checkUpdate();
+ state({...current,update:result});
+ if(result?.available&&result?.downloadUrl&&!current?.recordingId){
+  await api.installUpdate();
+ }
+});
 $('open-update').onclick=()=>act(()=>api.openUpdate());

@@ -36,7 +36,11 @@ import {
   type UpdateInfo,
   type WindowInfo,
 } from "./schemas.js";
-import { fetchLatestUpdate, openOfficialUpdateUrl } from "./updates.js";
+import {
+  downloadAndInstallUpdate,
+  fetchLatestUpdate,
+  openOfficialUpdateUrl,
+} from "./updates.js";
 import {
   LockedRecording,
   encryptLegacyRecordings as encryptLegacyRecordingFiles,
@@ -207,18 +211,14 @@ let recordedEvents: any[] = [],
   lastExport = "",
   shortcutRows: { key: string; label: string; available?: boolean }[] = [],
   lastAction: any = null;
-let updateInfo: {
-  current: string;
-  latest: string | null;
-  available: boolean;
-  checkedAt: number | null;
-  error?: string;
-} = {
+let updateInfo: UpdateInfo = {
   current: app.getVersion(),
   latest: null,
   available: false,
   checkedAt: null,
+  stage: "idle",
 };
+let updateInFlight = false;
 async function persistRecorder() {
   if (recorderSaveTimer) clearTimeout(recorderSaveTimer);
   recorderSaveTimer = undefined;
@@ -502,9 +502,46 @@ function state() {
   };
 }
 async function checkForUpdate() {
+  if (updateInFlight) return updateInfo;
+  updateInfo = { ...updateInfo, stage: "checking", error: undefined };
+  update();
   updateInfo = await fetchLatestUpdate(app.getVersion());
   update();
   return updateInfo;
+}
+async function installLatestUpdate() {
+  if (updateInFlight) return { installing: true };
+  updateInFlight = true;
+  try {
+    if (!updateInfo.checkedAt || !updateInfo.available || !updateInfo.downloadUrl) {
+      updateInfo = await fetchLatestUpdate(app.getVersion());
+      update();
+    }
+    if (!updateInfo.available) {
+      return { upToDate: true, update: updateInfo };
+    }
+    return await downloadAndInstallUpdate(
+      updateInfo,
+      recordingId,
+      (patch) => {
+        updateInfo = { ...updateInfo, ...patch };
+        update();
+      },
+      () => {
+        void quit();
+      },
+    );
+  } catch (err: any) {
+    updateInfo = {
+      ...updateInfo,
+      stage: "error",
+      error: err?.message || "Update failed. Try Official downloads.",
+    };
+    update();
+    throw err;
+  } finally {
+    updateInFlight = false;
+  }
 }
 async function openOfficialUpdate() {
   return openOfficialUpdateUrl(recordingId);
@@ -3620,6 +3657,7 @@ app.whenReady().then(async () => {
   handle("lab:shortcuts", all, () => shortcutRows);
   handle("lab:state", all, state);
   handle("lab:check-update", all, checkForUpdate);
+  handle("lab:install-update", () => [panel], installLatestUpdate);
   handle("lab:open-update", () => [panel], openOfficialUpdate);
   handle("lab:group", all, () => api("/v1/group"));
   handle(
