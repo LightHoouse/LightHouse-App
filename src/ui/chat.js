@@ -1,7 +1,7 @@
 const $ = id => document.getElementById(id);
 const api = window.lighthouse;
 const measure = document.createElement('canvas').getContext('2d');
-let busy = false, activeRequest, autoNextTimer;
+let busy = false, activeRequest, autoNextTimer, canContinueStep = false;
 function clearAutoNext(){if(autoNextTimer){clearTimeout(autoNextTimer);autoNextTimer=undefined;}}
 const plain = text => String(text || '').replace(/\*\*([^*]+)\*\*/g, '$1');
 function scrollBottom() {
@@ -40,18 +40,18 @@ function targetHint(result) {
   return result.event === 'dragDrop' ? 'Press, hold, and drag along the blue cursor' : result.event === 'keypress' ? 'Press ' + result.shortcut : result.event === 'scroll' ? (result.shortcut ? result.shortcut + ' + scroll along the blue cursor' : 'Scroll in the direction of the blue cursor') : 'Click the target pointed to by the blue cursor';
 }
 function addContinue(row,result){
- if(!result.canContinue)return;
- const button=document.createElement('button');
- button.type='button';
- button.className='continue-step';
- button.textContent='Continue step';
- button.onclick=()=>void advanceStep(true);
- row.append(button);
+ canContinueStep=Boolean(result&&result.canContinue);
+ if(!canContinueStep)return;
+ const hint=document.createElement('span');
+ hint.className='target-found continue-hint';
+ hint.textContent='Press Enter or Alt + Shift + N to retry this step';
+ row.append(hint);
 }
 async function advanceStep(continueGuide=false) {
   clearAutoNext();
   if (busy) return;
-  $('messages').querySelectorAll('.continue-step').forEach(button=>button.remove());
+  canContinueStep=false;
+  $('messages').querySelectorAll('.continue-hint').forEach(el=>el.remove());
   busy = true; $('send').disabled = true;
   try {
     const guided = await api.guide(continueGuide?{continueGuide:true}:{next:true});
@@ -82,8 +82,14 @@ async function advanceStep(continueGuide=false) {
 }
 async function ask() {
   clearAutoNext();
-  const question = $('question').value.trim(); if (busy || !question) return;
-  $('messages').querySelectorAll('.continue-step').forEach(button=>button.remove());
+  const question = $('question').value.trim();
+  if (busy) return;
+  if (!question) {
+    if (canContinueStep) void advanceStep(true);
+    return;
+  }
+  canContinueStep = false;
+  $('messages').querySelectorAll('.continue-hint').forEach(el=>el.remove());
   busy = true; $('send').disabled = true; document.body.classList.remove('compact');
   message(question, 'user'); $('question').value = '';
   const pending = message('', 'assistant pending');pending.setAttribute('aria-label','Lighthouse is thinking');const dots=document.createElement('span');dots.className='thinking-dots';dots.setAttribute('aria-hidden','true');for(let i=0;i<3;i++)dots.append(document.createElement('i'));pending.append(dots);
@@ -165,8 +171,7 @@ api.onNotice(notice=>{
 });
 api.onRemoteGuide(event=>{
   document.body.classList.remove('compact');
-  const pendingContinue=[...document.querySelectorAll('.continue-step')].at(-1);
   if(event&&event.seq){message('Your assistant sent you the guide for this step.','assistant notice');void advanceStep();return;}
-  if(pendingContinue){pendingContinue.click();return;}
+  if(canContinueStep){void advanceStep(true);return;}
   void advanceStep();
 });
