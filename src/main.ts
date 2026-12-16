@@ -2835,7 +2835,7 @@ function watchTarget(
         child.kill();
         reject(new Error("Mouse helper is not ready yet. Please try again."));
       }
-    }, 5000);
+    }, 10000);
     createInterface({ input: child.stdout! }).on("line", (line) => {
       try {
         if (guideWatcher !== child) return;

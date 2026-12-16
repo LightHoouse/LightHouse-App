@@ -707,13 +707,16 @@ class Bridge {
       }catch{}
     }
     var scope=BrowserScope(Window,root);
-    var all=new List<AutomationElement>(VisibleControls(scope,false,locationScanLimit));
-    if(scope!=root)all.AddRange(VisibleControls(root,true,400));
+    if(t["automationId"]=="__document__" && t["controlType"]=="Document" && scope!=root){strategy="document-viewport";return scope;}
+    var cache=new CacheRequest();
+    foreach(var prop in new[]{AutomationElement.IsOffscreenProperty,AutomationElement.IsPasswordProperty,AutomationElement.ControlTypeProperty,AutomationElement.NameProperty,AutomationElement.AutomationIdProperty,AutomationElement.BoundingRectangleProperty})cache.Add(prop);
+    var all=new List<AutomationElement>(VisibleControls(scope,false,locationScanLimit,cache));
+    if(scope!=root)all.AddRange(VisibleControls(root,true,400,cache));
     if(t["automationId"]=="__document__" && t["controlType"]=="Document") {
       AutomationElement best=null;double bestArea=0;
       foreach(AutomationElement e in all) {
         try {
-          var c=e.Current;if(c.IsOffscreen || c.IsPassword || c.ControlType!=ControlType.Document)continue;
+          var c=e.Cached;if(c.IsOffscreen || c.IsPassword || c.ControlType!=ControlType.Document)continue;
           var b=c.BoundingRectangle;double area=b.Width*b.Height;
           if(b.Width>0 && b.Height>0 && area>bestArea){best=e;bestArea=area;}
         } catch {}
@@ -723,12 +726,13 @@ class Bridge {
     }
     var ids=new List<AutomationElement>();var names=new List<AutomationElement>();var anyTypeNames=new List<AutomationElement>();
     var unidentifiedEdits=new List<AutomationElement>();
-    AutomationElement bestDoc=null;double bestDocArea=0;
+    AutomationElement bestDoc=scope!=root?scope:null;double bestDocArea=0;
+    if(bestDoc!=null){try{var sb=bestDoc.Current.BoundingRectangle;if(sb.Width>0&&sb.Height>0)bestDocArea=sb.Width*sb.Height;}catch{}}
     foreach(AutomationElement e in all) {
       try {
-        var c=e.Current;if(c.IsOffscreen || c.IsPassword)continue;
+        var c=e.Cached;if(c.IsOffscreen || c.IsPassword)continue;
         if(c.ControlType==ControlType.Document){var db=c.BoundingRectangle;double da=db.Width*db.Height;if(db.Width>0&&db.Height>0&&da>bestDocArea){bestDoc=e;bestDocArea=da;}}
-        string name=t["name"]==""?"":TargetLabel(c);
+        string name=t["name"]==""?"":(c.ControlType==ControlType.Edit?TargetLabel(e.Current):TargetLabel(c));
         if(t["name"]!="" && String.Equals(name,t["name"],StringComparison.OrdinalIgnoreCase))anyTypeNames.Add(e);
         if(c.ControlType.ProgrammaticName!="ControlType."+t["controlType"])continue;
         if(t["automationId"]!="" && c.AutomationId==t["automationId"])ids.Add(e);
@@ -810,9 +814,11 @@ class Bridge {
     System.Windows.Point? waypoint=null;
     Point? firstClickPosition=null;
     uint firstClickTime=0;
-    var target=DecodeTarget(data);string strategy;var element=Locate(target,out strategy);
+    var target=DecodeTarget(data);
     var bboxNorm=gesture!=null&&gesture.ContainsKey("bboxNorm")?gesture["bboxNorm"] as System.Collections.ArrayList:null;
     bool forceWindowBounds=gesture!=null&&gesture.ContainsKey("forceWindowBounds")&&Object.Equals(gesture["forceWindowBounds"],true);
+    string strategy=null;AutomationElement element=null;
+    if(!(forceWindowBounds&&bboxNorm!=null&&bboxNorm.Count==4))element=Locate(target,out strategy);
     bool useBbox=forceWindowBounds||element==null||(strategy=="document-viewport"&&action!="dragDrop"&&action!="scroll"&&bboxNorm!=null&&bboxNorm.Count==4);
     System.Windows.Rect bounds;
     if(!useBbox){bounds=element.Current.BoundingRectangle;}
