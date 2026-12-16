@@ -1,7 +1,7 @@
 import { networkInterfaces } from "node:os";
 import { createHmac, randomUUID } from "node:crypto";
 import { z } from "zod";
-import { portableSchema, portableStepSchema, mergeEvent } from "./portable.js";
+import { portableStepSchema, mergeEvent } from "./portable.js";
 import {
   app,
   dialog,
@@ -17,14 +17,37 @@ import {
   clipboard,
 } from "electron";
 import { isProfileEncrypted, localCrypto } from "./local-crypto.js";
-import { writeAtomic, writeAtomicAsync } from "./local-files.js";
+import { writeAtomic } from "./local-files.js";
+import { encryptSharedRecording } from "./shared-recording.js";
 import {
-  decryptSharedRecording,
-  encryptSharedRecording,
-  isSharedRecording,
-} from "./shared-recording.js";
+  announceSchema,
+  classroomSettingsSchema,
+  createGroupSchema,
+  isBrowser,
+  joinGroupSchema,
+  keyLabel,
+  memberActionSchema,
+  overrideLimitSchema,
+  pushGuideSchema,
+  sameApp,
+  stepActionSchema,
+  stepVerbs,
+  type Session,
+  type UpdateInfo,
+  type WindowInfo,
+} from "./schemas.js";
+import { fetchLatestUpdate, openOfficialUpdateUrl } from "./updates.js";
+import {
+  LockedRecording,
+  encryptLegacyRecordings as encryptLegacyRecordingFiles,
+  listRecordings as listRecordingFiles,
+  maxArchiveBytes,
+  readRecording as readRecordingFile,
+  recordingsDirectory as getRecordingsDirectory,
+  writeRecordingArchive,
+} from "./recording-archive.js";
+import { MqttSyncController } from "./mqtt-sync.js";
 import { NativeClient } from "./native-client.js";
-import { readFile, readdir, stat } from "node:fs/promises";
 import { verifyOutcome } from "./outcome.js";
 import {
   inferActivatedTarget,
@@ -36,12 +59,10 @@ import {
   browserPageMismatch,
   friendlyAppName,
 } from "./target-match.js";
-import mqtt, { type MqttClient } from "mqtt";
 import { RecorderStore } from "./recorder-store.js";
 import {
   DEFAULT_CAPTURE_RULES,
   StudentSyncStore,
-  allowedMqttUrl,
   applyEnrichment,
   emptyStudentCache,
   hasSeqGap,
@@ -78,10 +99,8 @@ import { promisify } from "node:util";
 import { createInterface } from "node:readline";
 import {
   readFileSync,
-  readdirSync,
   existsSync,
   unlinkSync,
-  mkdirSync,
   rmSync,
 } from "node:fs";
 const dir = path.dirname(fileURLToPath(import.meta.url));
@@ -98,42 +117,6 @@ if (
   throw new Error("Backend requires HTTPS");
 if (process.env.LIGHTHOUSE_PROFILE_DIR)
   app.setPath("userData", process.env.LIGHTHOUSE_PROFILE_DIR);
-const displayNameSchema = z.string().trim().min(1).max(120);
-const limitSchema = z.number().int().min(0).max(1000).nullable();
-const createGroupSchema = z
-  .object({
-    name: displayNameSchema,
-    groupName: displayNameSchema.optional(),
-    promptLimit: limitSchema.optional(),
-  })
-  .strict();
-const joinGroupSchema = z
-  .object({
-    name: displayNameSchema,
-    code: z
-      .string()
-      .trim()
-      .toUpperCase()
-      .regex(/^[A-Z0-9]{8}$/),
-  })
-  .strict();
-const classroomSettingsSchema = z
-  .object({
-    askEnabled: z.boolean().optional(),
-    promptLimit: limitSchema.optional(),
-    stuckMinutes: z.number().int().min(1).max(60).optional(),
-  })
-  .strict();
-const overrideLimitSchema = z
-  .object({ memberId: z.string().uuid(), promptLimit: limitSchema })
-  .strict();
-type Session = {
-  token: string;
-  role: string;
-  group: { groupId: string; name: string; code: string };
-  mqtt?: MqttGrant;
-};
-type WindowInfo = { handle: string; title: string; process: string };
 let session: Session | undefined,
   panel: BrowserWindow,
   toolbar: BrowserWindow,
@@ -166,13 +149,6 @@ let captureRules: CaptureRules = DEFAULT_CAPTURE_RULES,
   studentCache: StudentCache | undefined,
   syncSaveTimer: ReturnType<typeof setTimeout> | undefined,
   cachedPlanProcess = "";
-let mqttClient: MqttClient | undefined,
-  mqttConnected = false,
-  mqttGrant: MqttGrant | undefined,
-  mqttConnectInFlight = false,
-  mqttRefreshTimer: ReturnType<typeof setTimeout> | undefined,
-  mqttNextRetryAt = 0,
-  mqttFailures = 0;
 let catchUpPromise: Promise<{ added: number; online: boolean }> | undefined,
   lastInboxPollAt = 0,
   lastFollowPollAt = 0;
@@ -526,61 +502,12 @@ function state() {
   };
 }
 async function checkForUpdate() {
-  const current = app.getVersion();
-  try {
-    const response = await fetch(
-      "https://api.github.com/repos/LightHoouse/LightHouse-App/releases/latest",
-      {
-        headers: {
-          accept: "application/vnd.github+json",
-          "user-agent": "Lighthouse-App",
-        },
-        signal: AbortSignal.timeout(8000),
-      },
-    );
-    if (!response.ok) throw new Error("release lookup failed");
-    const release = (await response.json()) as any;
-    const latest =
-      typeof release.tag_name === "string"
-        ? release.tag_name.replace(/^v/, "")
-        : null;
-    updateInfo = {
-      current,
-      latest,
-      available: Boolean(
-        latest &&
-        /^\d+\.\d+\.\d+$/.test(latest) &&
-        latest
-          .split(".")
-          .reduce(
-            (r: number, n: string, i: number) =>
-              r ||
-              Math.sign(
-                Number(n) - Number(current.split("-")[0].split(".")[i]),
-              ),
-            0,
-          ) > 0,
-      ),
-      checkedAt: Date.now(),
-    };
-  } catch {
-    updateInfo = {
-      current,
-      latest: null,
-      available: false,
-      checkedAt: Date.now(),
-      error: "Failed to check for updates. Please try again.",
-    };
-  }
+  updateInfo = await fetchLatestUpdate(app.getVersion());
   update();
   return updateInfo;
 }
 async function openOfficialUpdate() {
-  if (recordingId) throw new Error("Finish the recording before upgrading.");
-  await shell.openExternal(
-    "https://github.com/LightHoouse/LightHouse-App/releases/latest",
-  );
-  return { openedBrowser: true };
+  return openOfficialUpdateUrl(recordingId);
 }
 function update() {
   for (const w of [panel, toolbar, chat])
@@ -924,132 +851,28 @@ async function record() {
   await startRecorder();
   return state();
 }
-// Recordings saved before 0.3.35 were plain JSON. Re-encrypt them in place with the profile key.
 function encryptLegacyRecordings() {
-  try {
-    const directory = recordingsDirectory();
-    if (!existsSync(directory)) return;
-    for (const name of readdirSync(directory)) {
-      if (!name.toLowerCase().endsWith(".lighthouse")) continue;
-      const file = path.join(directory, name);
-      try {
-        const raw = readFileSync(file);
-        if (isProfileEncrypted(raw) || raw.length > maxArchiveBytes) continue;
-        const text = raw.toString("utf8");
-        if (JSON.parse(text)?.format !== "lighthouse-recording") continue;
-        writeAtomic(file, storage.encrypt(text));
-      } catch {}
-    }
-  } catch {}
+  encryptLegacyRecordingFiles(app.getPath("userData"), storage);
 }
 function recordingsDirectory() {
-  const folder =
-    process.env.LIGHTHOUSE_RECORDINGS_DIR ||
-    path.join(app.getPath("userData"), "Recordings");
-  mkdirSync(folder, { recursive: true });
-  return folder;
+  return getRecordingsDirectory(app.getPath("userData"));
 }
-const maxArchiveBytes = 32_000_000;
-class LockedRecording extends Error {}
-async function readRecording(file: string, passphrase?: unknown) {
-  const info = await stat(file);
-  if (!info.isFile() || info.size > maxArchiveBytes)
-    throw new Error("Choose a recording file smaller than 32 MB.");
-  const raw = await readFile(file);
-  if (raw.length > maxArchiveBytes)
-    throw new Error("File is too large (max 32 MB).");
-  const shared = isSharedRecording(raw);
-  if (shared && passphrase === undefined)
-    throw new LockedRecording("Enter the passphrase for this recording.");
-  const sharedContent = shared
-    ? await decryptSharedRecording(raw, passphrase)
-    : undefined;
-  let content: unknown;
-  try {
-    content = JSON.parse(
-      sharedContent ??
-        (isProfileEncrypted(raw) ? storage.decrypt(raw) : raw.toString("utf8")),
-    );
-  } catch {
-    if (isProfileEncrypted(raw))
-      throw new Error(
-        "This recording could not be decrypted with the current Lighthouse profile.",
-      );
-    throw new Error("Invalid or unsupported recording format.");
-  }
-  const result = portableSchema.safeParse(content);
-  if (!result.success)
-    throw new Error("Invalid or unsupported recording format.");
-  return { data: result.data, sizeBytes: info.size, shared };
+function readRecording(file: string, passphrase?: unknown) {
+  return readRecordingFile(file, storage, passphrase);
 }
-const recordingMetadata = new Map<
-  string,
-  {
-    stamp: string;
-    metadata: {
-      fileName: string;
-      name: string;
-      createdAt: number;
-      actions: number;
-      sizeBytes: number;
-      apps: string[];
-    };
-  }
->();
-async function listRecordings() {
-  const folder = recordingsDirectory(),
-    rows = [],
-    existing = new Set<string>();
-  for (const entry of await readdir(folder, { withFileTypes: true })) {
-    if (!entry.isFile() || !entry.name.toLowerCase().endsWith(".lighthouse"))
-      continue;
-    try {
-      const file = path.join(folder, entry.name);
-      existing.add(file);
-      const details = await stat(file);
-      const stamp = details.mtimeMs + ":" + details.size;
-      const cached = recordingMetadata.get(file);
-      if (cached?.stamp === stamp) {
-        rows.push(cached.metadata);
-        continue;
-      }
-      const { data, sizeBytes } = await readRecording(file);
-      const metadata = {
-        fileName: entry.name,
-        name: data.name,
-        createdAt: data.createdAt,
-        actions: data.steps.length,
-        sizeBytes,
-        apps: [...new Set(data.steps.map((step) => step.window.process))],
-      };
-      recordingMetadata.set(file, { stamp, metadata });
-      rows.push(metadata);
-    } catch {}
-  }
-  for (const cached of recordingMetadata.keys())
-    if (!existing.has(cached)) recordingMetadata.delete(cached);
-  return rows.sort((left, right) => right.createdAt - left.createdAt);
+function listRecordings() {
+  return listRecordingFiles(app.getPath("userData"), storage);
 }
 async function archiveRecording() {
   if (!recordedEvents.length) return;
   const file = path.join(recordingsDirectory(), recordingId + ".lighthouse");
   if (lastExport === file) return;
-  const createdAt = recordedEvents[0].timestamp;
-  const data = portableSchema.parse({
-    format: "lighthouse-recording",
-    version: 1,
-    name: ("Session " + new Date(createdAt).toLocaleString("en-US")).slice(
-      0,
-      120,
-    ),
-    createdAt,
-    steps: recordedEvents,
-  });
-  const payload = storage.encrypt(JSON.stringify(data));
-  if (payload.length > maxArchiveBytes)
-    throw new Error("Recording archive exceeds 32 MB.");
-  await writeAtomicAsync(file, payload);
-  lastExport = file;
+  lastExport = await writeRecordingArchive(
+    app.getPath("userData"),
+    recordingId,
+    recordedEvents,
+    storage,
+  );
 }
 async function previewRecording(file?: string, passphrase?: unknown) {
   if (!file) {
@@ -1159,7 +982,7 @@ function managementFile(groupId: string) {
   return path.join(app.getPath("userData"), "management-" + groupId + ".enc");
 }
 async function clearSessionData() {
-  stopMqtt();
+  mqttSync.reset();
   if (syncSaveTimer) {
     clearTimeout(syncSaveTimer);
     syncSaveTimer = undefined;
@@ -1168,9 +991,6 @@ async function clearSessionData() {
   await journal.clearAsync();
   await syncStore?.clearAsync();
   studentCache = undefined;
-  mqttGrant = undefined;
-  mqttNextRetryAt = 0;
-  mqttFailures = 0;
   seenInboxIds.clear();
   followPlan = undefined;
   followIndex = -1;
@@ -1217,15 +1037,6 @@ async function management() {
     throw error;
   }
 }
-const stepVerbs: Record<string, string> = {
-  click: "Click",
-  doubleClick: "Double-click",
-  rightClick: "Right-click",
-  scroll: "Scroll",
-  dragDrop: "Drag",
-  keypress: "Press",
-  type: "Type into",
-};
 const classroomPlans = new Map<
   string,
   { key: string; plan: PlanStep[]; raw: { stepId: string; seq: number }[] }
@@ -1277,17 +1088,6 @@ async function classroomView() {
   }
   return buildClassroom(raw, cached.plan, cached.raw);
 }
-const announceSchema = z
-  .object({ text: z.string().trim().min(1).max(500) })
-  .strict();
-const pushGuideSchema = z
-  .object({
-    memberIds: z.array(z.string().uuid()).min(1).max(200),
-    stepId: z.string().uuid(),
-  })
-  .strict();
-const memberActionSchema = z.object({ memberId: z.string().uuid() }).strict();
-const stepActionSchema = z.object({ stepId: z.string().uuid() }).strict();
 
 // Students poll a small inbox for announcements and assistant nudges.
 let inboxSince = 0,
@@ -1619,23 +1419,24 @@ function syncFromServer() {
   void pollInbox();
   void refreshFollowPlan().then(() => flushFollow(true));
 }
+const mqttSync = new MqttSyncController({
+  getSession: () => session,
+  isQuitting: () => quitting,
+  saveSession: () => save(),
+  fetchGrant: () =>
+    api("/v1/mqtt").catch((error: unknown) =>
+      error instanceof ApiError && [404, 501].includes(error.status)
+        ? { unsupported: true }
+        : null,
+    ),
+  onConnect: () => syncFromServer(),
+  onMessage: (topic, payload, grant) => handleMqttMessage(topic, payload, grant),
+});
 function stopMqtt() {
-  if (mqttRefreshTimer) {
-    clearTimeout(mqttRefreshTimer);
-    mqttRefreshTimer = undefined;
-  }
-  const client = mqttClient;
-  mqttClient = undefined;
-  mqttConnected = false;
-  if (client)
-    try {
-      client.end(true);
-    } catch {}
+  mqttSync.stop();
 }
-function scheduleMqttBackoff(ms?: number) {
-  mqttNextRetryAt =
-    Date.now() +
-    (ms ?? Math.min(60_000, 4000 * 2 ** Math.min(mqttFailures++, 4)));
+function startMqtt() {
+  return mqttSync.start();
 }
 function handleMqttMessage(topic: string, raw: Buffer, grant: MqttGrant) {
   let msg: any;
@@ -1739,110 +1540,6 @@ function handleMqttMessage(topic: string, raw: Buffer, grant: MqttGrant) {
       helpRequested = false;
       update();
     }
-  }
-}
-async function startMqtt() {
-  if (
-    mqttConnectInFlight ||
-    mqttClient ||
-    quitting ||
-    session?.role !== "student"
-  )
-    return;
-  mqttConnectInFlight = true;
-  const owner = session;
-  try {
-    if (!mqttGrant && owner.mqtt) mqttGrant = owner.mqtt;
-    if (!mqttGrant || mqttGrant.expiresAt - Date.now() < 60_000) {
-      const res = await api("/v1/mqtt").catch((error: unknown) =>
-        error instanceof ApiError && [404, 501].includes(error.status)
-          ? { unsupported: true }
-          : null,
-      );
-      if (session !== owner || quitting) return;
-      if (res?.unsupported) {
-        scheduleMqttBackoff(600_000);
-        return;
-      }
-      if (!res?.mqtt) {
-        scheduleMqttBackoff();
-        return;
-      }
-      mqttGrant = res.mqtt as MqttGrant;
-      session.mqtt = mqttGrant;
-      save();
-    }
-    const grant = mqttGrant;
-    const brokerUrl = allowedMqttUrl(grant.url);
-    if (!brokerUrl) {
-      mqttGrant = undefined;
-      scheduleMqttBackoff(600_000);
-      return;
-    }
-    const client = mqtt.connect(brokerUrl, {
-      clientId: grant.clientId,
-      username: grant.username,
-      password: grant.token,
-      rejectUnauthorized: true,
-      ca: grant.ca || undefined,
-      reconnectPeriod: 4000,
-      connectTimeout: 10000,
-      clean: true,
-      resubscribe: true,
-    });
-    mqttClient = client;
-    client.on("connect", () => {
-      if (mqttClient !== client || session !== owner) return;
-      mqttConnected = true;
-      mqttFailures = 0;
-      mqttNextRetryAt = 0;
-      client.subscribe(Object.values(grant.topics), { qos: 1 });
-      syncFromServer();
-    });
-    client.on("close", () => {
-      if (mqttClient === client) mqttConnected = false;
-    });
-    client.on("offline", () => {
-      if (mqttClient === client) mqttConnected = false;
-    });
-    client.on("error", (error: Error) => {
-      if (mqttClient !== client) return;
-      mqttConnected = false;
-      if (
-        /not authorized|bad username|bad password|unauthorized|expired/i.test(
-          String(error?.message || ""),
-        )
-      ) {
-        mqttGrant = undefined;
-        if (session === owner) {
-          delete session.mqtt;
-          save();
-        }
-        stopMqtt();
-        scheduleMqttBackoff();
-      }
-    });
-    client.on("message", (topic: string, payload: Buffer) => {
-      if (
-        mqttClient === client &&
-        session === owner &&
-        payload.length <= 524_288
-      )
-        handleMqttMessage(topic, payload, grant);
-    });
-    mqttRefreshTimer = setTimeout(
-      () => {
-        if (mqttClient === client && session === owner) {
-          mqttGrant = undefined;
-          stopMqtt();
-          void startMqtt();
-        }
-      },
-      Math.max(30_000, grant.expiresAt - Date.now() - 300_000),
-    );
-    mqttRefreshTimer.unref();
-  } finally {
-    mqttConnectInFlight = false;
   }
 }
 async function refreshFollowPlan() {
@@ -2253,7 +1950,7 @@ async function refreshIsland(force = false) {
     Date.now() - islandFetchedAt <
       (islandOpen
         ? 5000
-        : session?.role === "student" && mqttConnected
+        : session?.role === "student" && mqttSync.isConnected()
           ? 30000
           : 15000)
   )
@@ -2423,11 +2120,6 @@ function islandAction(input: any) {
   }
   throw new Error("Unknown island action.");
 }
-function keyLabel(key: string) {
-  return (
-    process.platform === "darwin" ? key.replaceAll("Alt", "Option") : key
-  ).replaceAll("+", " + ");
-}
 function scrollChat(direction: "up" | "down") {
   if (!chat || chat.isDestroyed() || !chat.isVisible()) return;
   chat.webContents.send("chat:scroll", { direction });
@@ -2575,10 +2267,7 @@ async function openChat(capturedContext?: WindowInfo) {
   update();
 }
 function syncRole() {
-  stopMqtt();
-  mqttGrant = undefined;
-  mqttNextRetryAt = 0;
-  mqttFailures = 0;
+  mqttSync.reset();
   lastInboxPollAt = 0;
   lastFollowPollAt = 0;
   const sameStudent = Boolean(
@@ -3078,16 +2767,6 @@ function watchTarget(
       }
     });
   });
-}
-const browserPattern =
-  /^(?:chrome|msedge|brave|firefox|opera|vivaldi|arc|safari|chromium|waterfox|zen|com\.google\.chrome|com\.brave\.browser|com\.microsoft\.edgemac|org\.mozilla\.firefox|com\.apple\.safari|company\.thebrowser\.browser|com\.operasoftware\.opera|com\.vivaldi\.vivaldi)(?:\.exe)?$/i;
-function isBrowser(processName: string) {
-  return browserPattern.test((processName || "").trim());
-}
-function sameApp(recorded: string, candidate: string) {
-  const a = (recorded || "").toLowerCase(),
-    b = (candidate || "").toLowerCase();
-  return a === b || (isBrowser(a) && isBrowser(b));
 }
 function preloadRecordingPlan(
   recId: string,
@@ -4161,20 +3840,19 @@ app.whenReady().then(async () => {
     if (session?.role === "assistant") void management().catch(() => {});
   }, 30000).unref();
   setInterval(() => {
-    if (!mqttConnected || Date.now() - lastInboxPollAt >= 60_000)
+    if (!mqttSync.isConnected() || Date.now() - lastInboxPollAt >= 60_000)
       void pollInbox();
   }, 8000).unref();
   setInterval(() => {
     const work =
-      !mqttConnected || Date.now() - lastFollowPollAt >= 60_000
+      !mqttSync.isConnected() || Date.now() - lastFollowPollAt >= 60_000
         ? refreshFollowPlan()
         : Promise.resolve();
     void work.then(() => flushFollow());
     if (
       session?.role === "student" &&
-      !mqttClient &&
-      !mqttConnectInFlight &&
-      Date.now() >= mqttNextRetryAt
+      mqttSync.isIdle() &&
+      Date.now() >= mqttSync.getNextRetryAt()
     )
       void startMqtt();
   }, 15000).unref();

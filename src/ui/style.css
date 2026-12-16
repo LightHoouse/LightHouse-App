@@ -280,3 +280,24 @@ input,select{border-radius:12px}
 .avatar{border-radius:12px}
 .rec-now,.bottleneck{border-radius:12px}
 .stuck-banner{border-radius:16px}
+
+/* Refined back navigation, action pills, and custom light toggle card */
+.back-button{display:inline-flex;align-items:center;gap:6px;margin:0 0 14px;padding:7px 13px 7px 9px;border:1px solid var(--line);border-radius:10px;background:var(--surface);color:var(--ink-2);font-size:12px;font-weight:700;box-shadow:0 2px 6px #1f3b730a;transition:border-color .15s,color .15s,background .15s,transform .15s}
+.back-button svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round;transition:transform .15s}
+.back-button:hover{border-color:#3380ff80;background:var(--blue-soft);color:var(--blue-text);transform:translateX(-1px)}
+.back-button:hover svg{transform:translateX(-2px)}
+.room-actions{display:flex;align-items:center;gap:10px;justify-content:flex-start;margin-top:18px;flex-wrap:wrap}
+.action-button{display:inline-flex;align-items:center;gap:7px;padding:9px 14px;border:1px solid var(--line-strong);border-radius:10px;background:var(--surface);color:var(--ink-2);font-size:12px;font-weight:700;transition:border-color .15s,background .15s,color .15s,transform .15s}
+.action-button svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}
+.action-button:hover{border-color:#3380ff80;background:var(--blue-soft);color:var(--blue-text);transform:translateY(-1px)}
+.action-button.compact{padding:6px 12px;font-size:11px}
+#leave.action-button:hover{border-color:#e8b4ae;background:var(--red-soft);color:var(--red)}
+.action-button.danger{border-color:#f0c7c2;background:var(--red-soft);color:var(--red)}
+.action-button.danger:hover{border-color:var(--red);background:#fae1dd;color:#993d37}
+.setting-toggle-card{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-top:20px;padding:14px 16px;border:1px solid var(--line);border-radius:16px;background:var(--surface);box-shadow:var(--card-shadow)}
+.setting-toggle-copy{display:flex;flex-direction:column;gap:2px;min-width:0}
+.setting-toggle-copy strong{font-size:13px;font-weight:700;color:var(--ink)}
+.setting-toggle-copy small{font-size:11px;color:var(--ink-muted);line-height:1.4}
+.switch.light i{background:#d4dbe6}
+.switch.light input:checked+i{background:var(--blue)}
+.switch.light input:focus-visible+i{outline:3px solid var(--blue);outline-offset:3px}
