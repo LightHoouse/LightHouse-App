@@ -25,6 +25,26 @@ const INTERACTIVE_ROLES = new Set([
   'ComboBox',
 ]);
 
+// Design tools (e.g. Figma) reuse one toolbar slot for sibling tools, renaming the button
+// to whichever sub-tool is currently active (e.g. "Rectangle" on student's PC vs "Ellipse" on assistant's).
+const SIBLING_TOOL_GROUPS: string[][] = [
+  ['rectangle', 'line', 'arrow', 'ellipse', 'polygon', 'star', 'shape tools', 'image/video'],
+  ['move', 'hand tool', 'scale', 'move tools'],
+  ['frame', 'section', 'slice', 'region tools'],
+  ['pen', 'pencil', 'creation tools'],
+];
+
+function sameToolGroup(wantName: string, candidateName: string): boolean {
+  if (!wantName || !candidateName) return false;
+  for (const group of SIBLING_TOOL_GROUPS) {
+    const wantIn = group.some((g) => wantName === g || wantName.startsWith(g + ' '));
+    if (!wantIn) continue;
+    const candIn = group.some((g) => candidateName === g || candidateName.startsWith(g + ' '));
+    if (candIn) return true;
+  }
+  return false;
+}
+
 function elementKey(el: SnapshotElement): string {
   const id = (el.automationId || '').trim();
   if (id) return `id:${id}`;
@@ -130,6 +150,9 @@ export function matchStudentElement(
     } else if (wantName && name && wantName.length >= 3 && (name.includes(wantName) || wantName.includes(name))) {
       score = 60;
       strategy = 'snapshot-name-partial';
+    } else if (wantName && name && sameToolGroup(wantName, name) && INTERACTIVE_ROLES.has(el.role || '') && b[2] * b[3] < 0.05) {
+      score = 45;
+      strategy = 'snapshot-tool-group';
     } else {
       continue;
     }

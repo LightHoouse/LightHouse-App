@@ -207,5 +207,18 @@ test('inferActivatedTarget rejects distant sidebar side-effects and normalizeSte
   assert.deepEqual(plan.map(s => s.direction), ['down', 'up']);
 });
 
+test('matchStudentElement maps Figma sibling tool slot (Ellipse -> Rectangle) to exact button bounds', () => {
+  const win = { x: 0, y: 0, width: 1920, height: 1080 };
+  const elements = [
+    { role: 'Button', name: 'Move', enabled: true, boundsNorm: [0.40, 0.91, 0.02, 0.03] },
+    { role: 'Button', name: 'Frame', enabled: true, boundsNorm: [0.425, 0.91, 0.02, 0.03] },
+    { role: 'Button', name: 'Rectangle', enabled: true, boundsNorm: [0.45, 0.91, 0.02, 0.03] },
+  ];
+  const matched = matchStudentElement({ automationId: '', name: 'Ellipse', controlType: 'Button' }, elements, win);
+  assert.ok(matched);
+  assert.equal(matched.strategy, 'snapshot-tool-group');
+  assert.equal(Math.round(matched.bounds.x), Math.round(0.45 * 1920));
+});
+
 
 
