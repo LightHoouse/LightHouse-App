@@ -152,7 +152,8 @@ export function matchStudentElement(
       score = 60;
       strategy = 'snapshot-name-partial';
     } else if (wantName.startsWith('solid color hex:') && name.startsWith('solid color hex:')) {
-      score = 55;
+      // Prefer shape Fill swatch (lower in right panel, y > 0.40) over Page background swatch (y ~ 0.25)
+      score = b[1] > 0.40 ? 58 : 52;
       strategy = 'snapshot-color-swatch';
     } else if (wantName && name && sameToolGroup(wantName, name) && INTERACTIVE_ROLES.has(el.role || '') && b[2] * b[3] < 0.05) {
       score = 45;
@@ -218,8 +219,8 @@ export function findPrerequisiteTab(
         ? [targetBbox[0] + targetBbox[2] / 2, targetBbox[1] + targetBbox[3] / 2]
         : null;
 
-  const isActive = (el: SnapshotElement) => el.selected === true || el.checkedValue === true;
-  const isInactive = (el: SnapshotElement) => el.selected === false || el.checkedValue === false;
+  const isActive = (el: SnapshotElement) => el.selected === true || el.checkedValue === true || el.expanded === true;
+  const isInactive = (el: SnapshotElement) => el.selected === false || el.checkedValue === false || el.expanded === false;
 
   const studentByName = new Map<string, SnapshotElement[]>();
   const studentActiveRegions: Array<{ cx: number; cy: number; role: string }> = [];

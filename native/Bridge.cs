@@ -304,14 +304,23 @@ class Bridge {
       }catch{needWalk=true;}
     }
     if(needWalk){
-      AutomationElement bestNamed=null,bestAny=null;double namedArea=Double.MaxValue,anyArea=Double.MaxValue;
       var rootEl=AutomationElement.FromHandle(win);
-      var scopeEl=BrowserScope(win,rootEl);
-      var candidates=new List<AutomationElement>(VisibleControls(scopeEl,false,1600));
-      if(scopeEl!=rootEl)candidates.AddRange(VisibleControls(rootEl,true,400));
-      foreach(AutomationElement candidate in candidates){
+      var scopeEl=rootEl;
+      if(IsBrowserProcess(ProcessName(win))){
         try{
-          var c=candidate.Current;var b=c.BoundingRectangle;
+          var doc=BestDocument(rootEl);
+          if(doc!=null){
+            var db=doc.Current.BoundingRectangle;
+            if(db.Width>0&&db.Height>0&&db.Contains(p.x,p.y))scopeEl=doc;
+          }
+        }catch{}
+      }
+      var cache=new CacheRequest();
+      foreach(var prop in new[]{AutomationElement.IsOffscreenProperty,AutomationElement.IsPasswordProperty,AutomationElement.BoundingRectangleProperty,AutomationElement.NameProperty,AutomationElement.AutomationIdProperty,AutomationElement.ControlTypeProperty})cache.Add(prop);
+      AutomationElement bestNamed=null,bestAny=null;double namedArea=Double.MaxValue,anyArea=Double.MaxValue;
+      foreach(AutomationElement candidate in VisibleControls(scopeEl,false,1600,cache)){
+        try{
+          var c=candidate.Cached;var b=c.BoundingRectangle;
           if(c.IsOffscreen||c.IsPassword||b.Width<=0||b.Height<=0||!b.Contains(p.x,p.y))continue;
           double candArea=b.Width*b.Height;
           if(candArea<anyArea){bestAny=candidate;anyArea=candArea;}

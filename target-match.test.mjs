@@ -239,12 +239,24 @@ test('findPrerequisiteTab detects mismatched active tab generically (Figma Agent
       },
     },
   };
-  // Student is currently on "Agents" tab (so "File" is inactive)
+  // Student is currently on "Agents" tab (Figma uses expanded=true/false on left sidebar Buttons!)
   const studentEls = [
-    { role: 'TabItem', name: 'File', selected: false, enabled: true, boundsNorm: [0.01, 0.08, 0.03, 0.05] },
-    { role: 'TabItem', name: 'Agents', selected: true, enabled: true, boundsNorm: [0.01, 0.14, 0.03, 0.05] },
+    { role: 'Button', name: 'File', expanded: false, enabled: true, boundsNorm: [0.007, 0.182, 0.026, 0.053] },
+    { role: 'Button', name: 'Agents', expanded: true, enabled: true, boundsNorm: [0.007, 0.234, 0.026, 0.053] },
   ];
-  const prereq = findPrerequisiteTab(step, studentEls, win);
+  const stepExpanded = {
+    ...step,
+    capture: {
+      ...step.capture,
+      preState: {
+        elements: [
+          { role: 'Button', name: 'File', expanded: true, boundsNorm: [0.007, 0.182, 0.026, 0.053] },
+          { role: 'Button', name: 'Agents', expanded: false, boundsNorm: [0.007, 0.234, 0.026, 0.053] },
+        ],
+      },
+    },
+  };
+  const prereq = findPrerequisiteTab(stepExpanded, studentEls, win);
   assert.ok(prereq);
   assert.equal(prereq.name, 'File');
 
