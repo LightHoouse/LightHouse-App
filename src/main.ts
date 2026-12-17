@@ -52,6 +52,7 @@ import {
 } from "./recording-archive.js";
 import { MqttSyncController } from "./mqtt-sync.js";
 import { NativeClient } from "./native-client.js";
+import { pickerMotion, recordedSize, drawingPlan, firstMissing, shapeTool, drawingBlocker, isFigma, figmaZoom } from "./figma-guide.js";
 import { verifyOutcome } from "./outcome.js";
 import {
   inferActivatedTarget,
@@ -92,6 +93,7 @@ import {
   fitAround,
   placeGuideBuddy,
   pointAlongPath,
+  dragPath,
   pointInRect,
   toDip,
   type Point,
@@ -1719,15 +1721,27 @@ async function refreshFollowPlan() {
     followRefreshing = false;
   }
 }
+function markObserved(step: any) {
+  if (!studentCache || !step.stepId || studentCache.recordingId !== step.recordingId) return;
+  const ids = studentCache.observedIds ??= [];
+  if (!ids.includes(step.stepId)) ids.push(step.stepId);
+  void saveStudentCache();
+}
 function onFollowEvent(step: any) {
   const plan = followPlan;
   if (!plan || !plan.steps.length) return;
   if (inTutorialApp(plan.steps, step))
     followActiveAt = Number(step.timestamp) || Date.now();
-  const next = matchFollow(plan.steps, followIndex, step);
-  if (next <= followIndex) return;
+  const drawing = drawingPlan(plan.steps);
+  // The same click also arrives from the passive recorder. During guidance
+  // only the dedicated watcher knows whether it hit the expected target.
+  if (drawing && (guideWatcher || pendingGuideCommand || inGuideSession)) return;
+  const position = drawing ? firstMissing(plan.steps, studentCache?.observedIds) - 1 : followIndex;
+  const next = matchFollow(plan.steps, position, step, drawing ? 1 : undefined);
+  if (next <= position) return;
   followIndex = next;
   const matched = plan.steps[next];
+  markObserved(matched);
   followQueue.push({
     stepId: matched.stepId,
     at: Number(step.timestamp) || Date.now(),
@@ -1791,7 +1805,9 @@ function followStatus() {
   const guidedIndex = guided
     ? plan.steps.findIndex((s) => s.stepId === guided)
     : -1;
-  const done = Math.max(followIndex, guidedIndex);
+  const done = drawingPlan(plan.steps)
+    ? firstMissing(plan.steps, studentCache?.observedIds) - 1
+    : Math.max(followIndex, guidedIndex);
   const behind = plan.steps.length - 1 - done;
   const next = plan.steps[Math.min(plan.steps.length - 1, done + 1)];
   return {
@@ -2605,7 +2621,8 @@ function hideDragMarkers() {
   for (const overlay of [marker, endMarker])
     if (overlay && !overlay.isDestroyed()) overlay.hide();
 }
-function showDragMarkers(start: Point, end: Point) {
+function showDragMarkers(path: Point[]) {
+  const start = path[0], end = path[path.length - 1];
   const startDisplay = screen.getDisplayNearestPoint(start),
     endDisplay = screen.getDisplayNearestPoint(end);
   const separate = startDisplay.id !== endDisplay.id;
@@ -2616,13 +2633,14 @@ function showDragMarkers(start: Point, end: Point) {
     endPoint: Point | null,
   ) {
     if (!overlay || overlay.isDestroyed()) return;
-    const points = [startPoint, endPoint].filter((p): p is Point => p !== null);
+    const points = separate ? [startPoint, endPoint].filter((p): p is Point => p !== null) : path;
     const bounds = fitAround(points, display.bounds, 60, 42);
     const relative = (point: Point | null) =>
       point ? { x: point.x - bounds.x, y: point.y - bounds.y } : null;
     overlay.setBounds(bounds);
     overlay.setAlwaysOnTop(true, "screen-saver");
     overlay.webContents.send("marker:drag", {
+      path: separate ? [] : path.map(relative),
       start: relative(startPoint),
       end: relative(endPoint),
     });
@@ -2653,40 +2671,15 @@ function updateGuideGeometry(
   let points: Point[] | undefined;
   const drag = step.event === "dragDrop" && step.motion;
   if (drag) {
-    const start = point(step.motion.start),
-      end = point(step.motion.end);
-    const samples: Point[] | undefined = step.motion.points?.map(point);
-    const dx = end.x - start.x,
-      dy = end.y - start.y,
-      lengthSquared = dx * dx + dy * dy;
-    const curved = samples?.some((p) => {
-      const fraction = lengthSquared
-        ? Math.max(
-            0,
-            Math.min(
-              1,
-              ((p.x - start.x) * dx + (p.y - start.y) * dy) / lengthSquared,
-            ),
-          )
-        : 0;
-      return (
-        Math.hypot(
-          p.x - start.x - fraction * dx,
-          p.y - start.y - fraction * dy,
-        ) > 20
-      );
-    });
-    points =
-      curved && samples && samples.length > 2
-        ? [start, ...samples.slice(1, -1), end]
-        : [start, end];
-    showDragMarkers(projectGuidePoint(start), projectGuidePoint(end));
+    points = dragPath(bounds, step.motion);
+    showDragMarkers(points.map(projectGuidePoint));
   } else {
     hideDragMarkers();
     if (step.event === "scroll")
       points = [
-        point([0.5, 0.5]),
-        point([0.5, step.direction === "up" ? 0.35 : 0.65]),
+        point(normalized ?? [0.5, 0.5]),
+        point([normalized?.[0] ?? 0.5, Math.max(0, Math.min(1,
+          (normalized?.[1] ?? 0.5) + (step.direction === "up" ? -0.15 : 0.15)))]),
       ];
   }
   gesturePath = points
@@ -2811,6 +2804,9 @@ function watchTarget(
       Buffer.from(
         JSON.stringify({
           ...command.step.motion,
+          precisePicker: Boolean(command.picker),
+          preciseShape: Boolean(command.shapeTool),
+          expectedSize: command.shapeTool ? recordedSize(command.step)?.label : undefined,
           pointNorm: effPointNorm,
           bboxNorm: effBboxNorm,
           forceWindowBounds: overrides?.forceWindowBounds === true,
@@ -2843,6 +2839,20 @@ function watchTarget(
           resolve();
           return;
         }
+        if (event.kind === "size-mismatch") {
+          const size = recordedSize(command.step);
+          if (!size || !buddyBubble) return;
+          const text = "Select " + size.tool + " and set W " + size.width + " and H " + size.height + " in Design.";
+          if (buddyBubble.text === text) return;
+          gesturePath = undefined;
+          activeGuideGeometry = undefined;
+          hideDragMarkers();
+          buddyBubble = { ...buddyBubble, text };
+          sendBuddyBubble();
+          chat.webContents.send("chat:target", { status: "size", text });
+          reportGuideProgress(command, sessionAtStart, false, null, { blockedBy: "target" });
+          return;
+        }
         if (event.kind === "target-position") {
           updateGuideGeometry(event.bounds, command.step, effPointNorm);
         } else if (
@@ -2860,6 +2870,7 @@ function watchTarget(
           if (ok && isPrereq) {
             pendingGuideCommand = command;
           } else if (ok) {
+            markObserved(command.step);
             reportGuideProgress(command, sessionAtStart, true, null, {
               interaction: event.kind,
             });
@@ -2956,6 +2967,12 @@ async function guide(input: any) {
   let context = studentContext;
   let snapshot: any = { visibleNames: [], elements: [] };
   let command: any = continuing ? pendingGuideCommand : undefined;
+  // An explanation or clarification can temporarily clear the guidance cursor.
+  // Resume from the observed steps even after a question about a later object.
+  if (input?.next && !cachedPlan && studentCache && drawingPlan(studentCache.steps) &&
+      (!lastRecording || studentCache.recordingId === lastRecording)) {
+    rebuildStudentPlans(context?.process);
+  }
   const usePreloaded = Boolean(
     !command &&
     input?.next &&
@@ -2968,9 +2985,11 @@ async function guide(input: any) {
       studentContext = fg;
       context = fg;
     }
-    command = { ...command, cmdId: randomUUID(), progressRequest: undefined };
+    command = { ...command, step: command.originalStep ?? command.step, cmdId: randomUUID(), progressRequest: undefined };
   } else if (usePreloaded) {
-    const nextIdx = cachedPlan!.index + 1;
+    const nextIdx = drawingPlan(cachedPlan!.steps)
+      ? firstMissing(cachedPlan!.steps, studentCache?.observedIds)
+      : cachedPlan!.index + 1;
     let online = true;
     if (nextIdx >= cachedPlan!.steps.length) {
       const caught = await catchUpRecording(
@@ -3026,6 +3045,7 @@ async function guide(input: any) {
         sizeChat(chatSize.expanded, chatSize.width, chatSize.height);
       return {
         done: true,
+        drawing: drawingPlan(cachedPlan!.steps),
         message: online
           ? "You have reached the end of the recording."
           : "Offline — reached the last saved step. Reconnect to check for newer steps.",
@@ -3158,6 +3178,14 @@ async function guide(input: any) {
       answerMode: command.answerMode,
     };
   if (command.done) {
+    if (studentCache && drawingPlan(studentCache.steps) &&
+        (!lastRecording || studentCache.recordingId === lastRecording)) {
+      const steps = normalizeStepFlow(studentCache.steps, context?.process ?? "");
+      if (firstMissing(steps, studentCache.observedIds) < steps.length) {
+        rebuildStudentPlans(context?.process);
+        return { resolved: false, reason: "Some drawing steps are still missing. Use Next step to resume." };
+      }
+    }
     chatAnchor = screen.getCursorScreenPoint();
     if (chat && !chat.isDestroyed() && chat.isVisible())
       sizeChat(chatSize.expanded, chatSize.width, chatSize.height);
@@ -3255,6 +3283,29 @@ async function guide(input: any) {
     }
     return targetSnapshot;
   };
+  // A direct question can arrive before the local plan. Tool inference
+  // for older recordings needs the preceding selection and wheel events.
+  if (isFigma(command.step) && command.step.event === "dragDrop" && preloadPromise) {
+    await preloadPromise;
+    if (requestVersion !== guideVersion || session !== sessionAtStart) throw new Error("Question cancelled.");
+  }
+  const recordingSteps = studentCache?.recordingId === command.step.recordingId
+    ? studentCache?.steps ?? [] : [];
+  const tool = shapeTool(command.step, recordingSteps);
+  if (target && tool) {
+    // AI streaming may have taken seconds. Validate the current toolbar
+    // rather than the snapshot sent with the original question.
+    const live = await native(["snapshot", target.handle]).catch(() => ({}));
+    if (requestVersion !== guideVersion) throw new Error("Question cancelled.");
+    const reason = drawingBlocker(command.step, tool, live);
+    if (reason) {
+      pendingGuideCommand = command;
+      reportGuideProgress(command, sessionAtStart, false, null, { blockedBy: "target" });
+      return { resolved: false, canContinue: true, event: command.step.event,
+        instruction: "Before drawing " + tool, reason };
+    }
+    command.shapeTool = tool;
+  }
   let toolGroupNote = "";
   if (target && inferred) {
     if (resolution.resolved) {
@@ -3353,6 +3404,23 @@ async function guide(input: any) {
       }
     }
   }
+  if (target && !isPrerequisite && isFigma(command.step) && command.step.event === "dragDrop" &&
+      command.step.capture?.preState?.elements?.some((e:any) => e.name === "Color picker reticle")) {
+    const live = await native(["snapshot", target.handle]).catch(() => ({}));
+    if (requestVersion !== guideVersion) throw new Error("Question cancelled.");
+    const motion = pickerMotion(command.step, live);
+    if (motion === null || (motion && !resolution.windowBounds)) {
+      pendingGuideCommand = command;
+      reportGuideProgress(command, sessionAtStart, false, null, { blockedBy: "target" });
+      return { resolved:false, canContinue:true, event:"dragDrop", reason:"Open the Figma color picker and keep it visible." };
+    }
+    if (motion) {
+      command = { ...command, originalStep: command.step, step: { ...command.step, motion }, picker: true };
+      effectiveBboxNorm = [0,0,1,1];
+      effectivePointNorm = null;
+      resolution = { ...resolution, strategy:"window-bbox", resolved:true, bounds:resolution.windowBounds };
+    }
+  }
   const pageCheck =
     target && isBrowser(command.step.window.process)
       ? browserPageMismatch(command.step.window, target)
@@ -3413,8 +3481,15 @@ async function guide(input: any) {
       },
     };
   }
+  const size = tool && recordedSize(command.step);
   const clearSay =
     prerequisiteNote ||
+    (isFigma(command.step) && command.step.event === "scroll" && command.step.modifiers?.includes("Control") &&
+      figmaZoom(command.step.capture?.postState) &&
+      "Ctrl + scroll " + command.step.direction + " near the drawing. Target zoom " + figmaZoom(command.step.capture.postState) + "%.") ||
+    (command.picker && "Drag from Start along the blue path to End in the color picker.") ||
+    (size && "Draw " + tool + " from Start to End. Check W " + size.width + " and H " + size.height + " in Design.") ||
+    (tool && "Draw " + tool + " from Start to End. Align the canvas first.") ||
     toolGroupNote ||
     buildStepInstruction(command.step, inferred, command.say);
   if (resolution.resolved) {

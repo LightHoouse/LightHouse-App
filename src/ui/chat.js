@@ -65,7 +65,14 @@ function scheduleAutoRetry(row){
     setGuiding(true);void fit();
     return;
    }
-   if(guided&&guided.canContinue){scheduleAutoRetry(row);}
+   if(guided&&guided.canContinue){
+     if(guided.reason){
+       let note=row.querySelector('.response-note');
+       if(!note){note=document.createElement('div');note.className='response-note';row.append(note);}
+       note.textContent=guided.reason;void fit();
+     }
+     scheduleAutoRetry(row);
+   }
    else{canContinueStep=false;row.querySelectorAll('.continue-hint').forEach(el=>el.remove());}
   }catch{canContinueStep=false;}
  },1200);
@@ -93,7 +100,7 @@ async function advanceStep(continueGuide=false) {
       message(guided.message, 'assistant notice');
     } else if (guided && guided.done) {
       setGuiding(false);
-      message('Done! You have completed all steps from the assistant.', 'assistant');
+      message(guided.drawing ? 'All recorded actions were detected. Compare the shapes, positions and colors with the reference.' : 'Done! You have completed all steps from the assistant.', 'assistant');
     } else if (guided && guided.resolved) {
       setGuiding(true);
       const row = message(guided.instruction || guided.message || 'Follow the blue cursor for the next step.', 'assistant');
@@ -204,7 +211,11 @@ api.onChatOpen(state=>{
 window.addEventListener('focus',()=>{if(!document.body.classList.contains('guiding'))$('question').focus();});
 document.fonts.ready.then(fit);
 
-api.onTarget(event=>{const label=[...document.querySelectorAll('.target-found')].at(-1);if(label)label.textContent=event.status==='prerequisite-clicked'?'Tab switched — continuing step...':event.status==='clicked'?'Target clicked':event.status==='gesture'?'Gesture observed':'Target changed.';scrollBottom();if(event.status==='prerequisite-clicked'){clearAutoNext();autoNextTimer=setTimeout(()=>{void advanceStep(true);},300);}else if(event.status==='clicked'||event.status==='gesture'){clearAutoNext();autoNextTimer=setTimeout(()=>{void advanceStep();},180);}else{setGuiding(false);if(event.canContinue&&label)addContinue(label.parentElement,event);void fit();}});
+api.onTarget(event=>{const label=[...document.querySelectorAll('.target-found')].at(-1);if(event.status==='size'){
+  if(label)label.textContent=event.text;
+  scrollBottom();void fit();return;
+}
+if(label)label.textContent=event.status==='prerequisite-clicked'?'Tab switched — continuing step...':event.status==='clicked'?'Target clicked':event.status==='gesture'?'Gesture observed':'Target changed.';scrollBottom();if(event.status==='prerequisite-clicked'){clearAutoNext();autoNextTimer=setTimeout(()=>{void advanceStep(true);},300);}else if(event.status==='clicked'||event.status==='gesture'){clearAutoNext();autoNextTimer=setTimeout(()=>{void advanceStep();},180);}else{setGuiding(false);if(event.canContinue&&label)addContinue(label.parentElement,event);void fit();}});
 
 api.onPlacement(position=>{document.body.classList.toggle('above',position.above);document.body.classList.toggle('left',position.left);});
 

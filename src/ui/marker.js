@@ -18,8 +18,11 @@ function addBadge(x, y, label) {
 let markers;
 function renderMarkers() {
   svg.replaceChildren();
-  const {start,end}=markers??{};
-  if(start&&end)svg.append(el('line',{class:'guide-line',x1:start.x,y1:start.y,x2:end.x,y2:end.y}));
+  const {start,end,path}=markers??{};
+  if(start&&end){
+    const points=(path?.length ? path : [start,end]).map(p=>p.x+','+p.y).join(' ');
+    svg.append(el('polyline',{class:'guide-line',fill:'none','stroke-linejoin':'round',points}));
+  }
   if(start){
     svg.append(el('circle',{class:'pt-start',cx:start.x,cy:start.y,r:7}));
     addBadge(start.x,start.y-20,'Start');

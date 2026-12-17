@@ -35,3 +35,16 @@ export function placeGuideBuddy(tip:Point,display:Rect,hasBubble:boolean){
  const y=Math.round(Math.max(display.y,Math.min(origin.y-(flipUp?height-44:0),display.y+display.height-height)));
  return {bounds:{x,y,width,height},flipLeft,flipUp,cursorX:origin.x-x,cursorY:origin.y-y};
 }
+
+// The watcher, animated cursor and dashed overlay must share the same endpoints.
+// Native samples can end before mouse-up, particularly on long drags.
+export function dragPath(bounds: Rect, motion: { start:number[]; end:number[]; points?:number[][] }): Point[] {
+  const path = [pointInRect(bounds, motion.start)];
+  for (const xy of [...(motion.points ?? []), motion.end]) {
+    const point = pointInRect(bounds, xy);
+    const last = path[path.length - 1];
+    if (last.x !== point.x || last.y !== point.y) path.push(point);
+  }
+  if (path.length === 1) path.push(path[0]);
+  return path;
+}

@@ -94,6 +94,7 @@ export type StudentCache = {
   lastFollowedStepId: string;
   followQueue: FollowQueueItem[];
   cursorStepId: string;
+  observedIds?: string[];
 };
 
 export function emptyStudentCache(groupId: string, preserve?: Pick<StudentCache, 'examLock' | 'inboxSince'>): StudentCache {
@@ -177,6 +178,7 @@ export class StudentSyncStore {
       typeof v.recordingStatus !== 'string' || typeof v.examLock !== 'boolean' ||
       typeof v.lastFollowedStepId !== 'string' || typeof v.cursorStepId !== 'string' ||
       ![v.nextSeq, v.lastSeq, v.inboxSince].every((n: unknown) => typeof n === 'number' && Number.isFinite(n) && n >= 0) ||
+      (v.observedIds !== undefined && (!Array.isArray(v.observedIds) || v.observedIds.some((id: unknown) => typeof id !== 'string'))) ||
       !Array.isArray(v.steps) || v.steps.some((s: any) => typeof s?.seq !== 'number' || typeof s?.stepId !== 'string') ||
       !Array.isArray(v.followQueue) || v.followQueue.some((q: any) => typeof q?.stepId !== 'string' || typeof q?.at !== 'number' || !Number.isFinite(q.at))
     ) throw new Error('Invalid student sync cache');

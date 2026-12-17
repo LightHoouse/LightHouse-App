@@ -92,6 +92,8 @@ export function buildClassroom(raw: ClassroomRaw, plan: PlanStep[], rawSteps: { 
   const { stuckMs: STUCK_MS, slowMs: SLOW_MS } = thresholdsFor(raw.group.stuckMinutes);
   const indexOf = planIndexer(plan, rawSteps);
   const total = plan.length;
+  const drawing = plan.some(s => s.event === 'dragDrop' && /^figma(?:\.exe)?$/i.test(s.process ?? s.app));
+  const included = new Set(plan.map(s => s.stepId));
   const live = raw.recording?.status === 'recording';
   const partGapSeconds = DEFAULT_PART_GAP_SECONDS;
   const parts = buildParts(plan, partGapSeconds);
@@ -121,6 +123,7 @@ export function buildClassroom(raw: ClassroomRaw, plan: PlanStep[], rawSteps: { 
     const acks = (acksByMember.get(student.memberId) ?? []).slice().sort((a, b) => a.at - b.at);
     let lastAt: number | null = null, lastBlocked: string | null = null, lastCompletedAt: number | null = null;
     for (const ack of acks) {
+      if (drawing && (!ack.stepId || !included.has(ack.stepId))) continue;
       const index = indexOf(ack.stepId);
       if (index < 0) continue;
       // Steps the student did on their own arrive as "followed": they started when the previous step ended.
@@ -129,7 +132,7 @@ export function buildClassroom(raw: ClassroomRaw, plan: PlanStep[], rawSteps: { 
       lastAt = ack.at; lastBlocked = ack.resolved === false ? ack.blockedBy ?? 'target' : null;
     }
     // Moving to a later step means the earlier ones were finished (or skipped) by then.
-    for (let i = total - 2; i >= 0; i--) {
+    if (!drawing) for (let i = total - 2; i >= 0; i--) {
       if (completed[i] !== null) continue;
       const later = [entered[i + 1], completed[i + 1]].filter((v): v is number => v !== null);
       if (later.length) completed[i] = Math.min(...later);
@@ -139,9 +142,13 @@ export function buildClassroom(raw: ClassroomRaw, plan: PlanStep[], rawSteps: { 
     const tracked = acks.length > 0 || Boolean(student.followAt) || Boolean(student.lastActiveAt);
     let through = -1;
     for (let i = 0; i < total; i++) if (completed[i] !== null) through = i;
+    if (drawing) {
+      const missing = completed.indexOf(null);
+      through = (missing < 0 ? total : missing) - 1;
+    }
     const progressIndex = indexOf(student.guideProgress?.stepId);
     let current = tracked ? Math.min(total - 1, through + 1) : -1;
-    if (progressIndex > current && student.guideProgress?.state !== 'completed' && (student.guideProgress?.at ?? 0) >= (lastCompletedAt ?? 0)) current = progressIndex;
+    if (!drawing && progressIndex > current && student.guideProgress?.state !== 'completed' && (student.guideProgress?.at ?? 0) >= (lastCompletedAt ?? 0)) current = progressIndex;
     const done = total > 0 && through === total - 1;
     if (done) current = total;
     let completedCount = completed.filter(v => v !== null).length;
@@ -184,7 +191,7 @@ export function buildClassroom(raw: ClassroomRaw, plan: PlanStep[], rawSteps: { 
     const cells: Cell[] = plan.map((_, i) => {
       if (done || completed[i] !== null && i !== current) return 'done';
       if (i === current) return status === 'idle' ? 'todo' : status === 'done' || status === 'caughtUp' ? 'done' : status;
-      return i < current ? 'done' : 'todo';
+      return !drawing && i < current ? 'done' : 'todo';
     });
     completedCount = cells.filter(c => c === 'done').length;
     const stepTimes = plan.map((_, i) => entered[i] !== null && completed[i] !== null ? Math.max(0, completed[i]! - entered[i]!) : null);

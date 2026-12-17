@@ -73,3 +73,58 @@ test('during a live lesson students are measured by how far behind the assistant
  assert.equal(by.asked.current,9);
  assert.equal(by.ghost.status,'idle');
 });
+
+import {drawingBlocker, firstMissing, recordedSize, shapeTool} from './dist/figma-guide.js';
+import {normalizeStepFlow} from './dist/target-match.js';
+
+const zoom = n => ({visibleNames:[n+'%, zoom and view options']});
+const wheel = { ...figma('','scroll','Group','react-page'), direction:'up', modifiers:['Control'], scrollDelta:[0,120] };
+const ellipse = {...figma('','dragDrop','Group','react-page'),motion:{start:[.39,.57],end:[.42,.63]},
+ capture:{preState:zoom(328),postState:{visibleNames:['Figma size Ellipse 13 14']}}};
+const drawing = [figma('Polygon'),figma('Ellipse'),wheel,wheel,ellipse].map((s,i)=>({...s,seq:i+1,stepId:'s'+i}));
+
+test('Figma folds wheel gestures into measured zoom and keeps unknown zoom events',()=>{
+ assert.deepEqual(normalizeStepFlow([...drawing,wheel],'Figma').map(s=>s.seq),[1,2,5]);
+ assert.equal(normalizeStepFlow([...drawing.slice(0,4),{...drawing[4],capture:null}],'Figma').length,5);
+ assert.equal(matchFollow(drawing,1,{...wheel,modifiers:[]}),-1);
+ assert.equal(matchFollow(drawing,1,wheel),2);
+ assert.equal(matchFollow(drawing,-1,figma('Ellipse')),-1);
+});
+
+test('Figma checks live zoom and tool even when the question points straight at a drag',()=>{
+ const old={...drawing[4],capture:{preState:zoom(328)}};
+ assert.equal(shapeTool(old,drawing),'Ellipse');
+ const live={...zoom(328),elements:[{name:'Ellipse',role:'Button',checkedValue:true}]};
+ assert.match(drawingBlocker(old,'Ellipse',{...live,...zoom(104)}),/328%/);
+ assert.match(drawingBlocker(old,'Ellipse',{}),/328%/);
+ assert.match(drawingBlocker(old,'Ellipse',zoom(328)),/Select Ellipse/);
+ assert.equal(drawingBlocker(old,'Ellipse',live),undefined);
+ assert.equal(shapeTool({...old,capture:{preState:{elements:[{name:'Color picker reticle'}]}}},drawing),undefined);
+ assert.equal(recordedSize(old),undefined);
+});
+
+test('Figma passive matching rejects wrong dimensions, shape, and position',()=>{
+ const seen={...ellipse,figmaSize:'Figma size Ellipse 13 14'};
+ assert.equal(matchFollow(drawing,3,seen),4);
+ for(const figmaSize of [undefined,'Figma size Rectangle 13 14','Figma size Ellipse 14 15']){
+   assert.equal(matchFollow(drawing,3,{...seen,figmaSize}),-1);
+ }
+ assert.equal(matchFollow(drawing,3,{...seen,motion:{start:[.6,.57],end:[.63,.63]}}),-1);
+ assert.equal(matchFollow(drawing,3,{...seen,motion:{start:[.39,.57],end:[.52,.71]}}),-1);
+});
+
+test('a question or a later gesture cannot finish a skipped roof on the student or assistant side',()=>{
+ const ids=['s1','s2','s3','s4'];
+ assert.equal(firstMissing(drawing,ids),0);
+ assert.equal(firstMissing(drawing,[...ids,'s0']),5);
+ const steps=drawing.map(s=>({...s,app:'Figma',process:'Figma',label:'Shape'}));
+ const data={now:5000,group:{},recording:{recordingId:'r',status:'recording',createdAt:0},
+   students:[{memberId:'s',name:'Student',joinedAt:0,guideProgress:{stepId:'s4',at:4000,state:'guiding'}}],
+   questions:[],announcements:[],acks:ids.map(stepId=>({stepId,memberId:'s',at:1000,interaction:'gesture-completed'}))};
+ const row=buildClassroom(data,steps,steps).students[0];
+ assert.equal(row.current,0);
+ assert.equal(row.completed,4);
+ assert.notEqual(row.status,'caughtUp');
+ data.acks.push({...data.acks[0],stepId:'s0'});
+ assert.equal(buildClassroom(data,steps,steps).students[0].status,'caughtUp');
+});

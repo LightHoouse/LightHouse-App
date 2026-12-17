@@ -1,3 +1,4 @@
+import { drawingPlan, figmaZoom, isFigma, shapeTool } from './figma-guide.js';
 export type TargetSpec = { automationId: string; name: string; controlType: string };
 export type SnapshotElement = {
   automationId?: string;
@@ -409,6 +410,10 @@ export function buildStepInstruction(step: any, inferred: TargetSpec | null, fal
     const shortcut = [...(Array.isArray(step?.modifiers) ? step.modifiers : []), step?.key || ''].filter(Boolean).join(' + ');
     if (shortcut) return `Press ${shortcut}.`;
   }
+  if (event === 'scroll' && step.modifiers?.length) {
+    const dir = step.direction === 'up' ? 'up' : 'down';
+    return 'Hold ' + step.modifiers.join(' + ') + ' and scroll ' + dir + ' once at the blue cursor.';
+  }
   if (fallbackSay && fallbackSay.trim()) return fallbackSay;
   const rawName = String(step?.target?.name || '').trim();
   const targetName = rawName && !isCoarseTarget(step) ? rawName : '';
@@ -517,7 +522,11 @@ export function normalizeStepFlow(rawSteps: any[], activeProcess = ''): any[] {
 
     if (step.event === 'scroll') {
       const prev = planned[planned.length - 1];
-      if (prev && prev.event === 'scroll' && (prev.direction || '') === (step.direction || '') && String(prev.window?.process || '').toLowerCase() === String(step.window?.process || '').toLowerCase()) {
+      // A wheel notch can change the canvas scale or pan it. Never merge
+      // modified wheel events, or measured Figma wheel events.
+      if (!step.modifiers?.length && !prev?.modifiers?.length &&
+          !(/^figma(?:\.exe)?$/i.test(step.window?.process) && (step.scrollDelta || prev?.scrollDelta)) &&
+          prev && prev.event === 'scroll' && (prev.direction || '') === (step.direction || '') && String(prev.window?.process || '').toLowerCase() === String(step.window?.process || '').toLowerCase()) {
         continue;
       }
     }
@@ -537,7 +546,32 @@ export function normalizeStepFlow(rawSteps: any[], activeProcess = ''): any[] {
 
     planned.push(step);
   }
-  return planned;
+  // In Figma a wheel gesture is a way to reach a view. When the next
+  // shape carries a measured zoom, the drawing guard checks that value.
+  // Keep scrolling in menus, other apps, or when the zoom is unknown.
+  if (!drawingPlan(planned)) return planned;
+  const canvas = (step:any) => ['react-page','RootWebArea'].includes(step?.target?.automationId);
+  const hidden = new Set<number>();
+  let nextAction = planned.length, lastAction = -1;
+  for (let i = planned.length - 1; i >= 0; i--) {
+    const step = planned[i];
+    if (!isFigma(step) || step.event !== 'scroll' || !canvas(step)) {
+      if (lastAction < 0) lastAction = i;
+      nextAction = i;
+      continue;
+    }
+    const next = planned[nextAction];
+    if (!next) {
+      hidden.add(i);
+      continue;
+    }
+    if (!step.modifiers?.includes('Control') || !isFigma(next)) continue;
+    const onlyViewing = next.event === 'click' && canvas(next) &&
+      nextAction === lastAction;
+    const checkedAtDrag = figmaZoom(next.capture?.preState) && shapeTool(next, planned);
+    if (onlyViewing || checkedAtDrag) hidden.add(i);
+  }
+  return planned.filter((_, i) => !hidden.has(i));
 }
 
 const FRIENDLY_APPS: Record<string, string> = {

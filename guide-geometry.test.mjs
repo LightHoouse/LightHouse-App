@@ -28,3 +28,24 @@ test('indicator tip keeps its target at every display edge',()=>{
  }
  assert.deepEqual(fitAround([{x:-1,y:200}],display,60,42),{x:-61,y:158,width:61,height:84});
 });
+import {dragPath} from './dist/guide-geometry.js';
+import {pickerMotion} from './dist/figma-guide.js';
+
+test('cursor and polyline retain bends and the final mouse-up even for a short sampled path',()=>{
+ const box={x:10,y:50,width:100,height:200};
+ const points=dragPath(box,{start:[0,0],points:[[0,0],[.5,.55],[.9,.9]],end:[1,1]});
+ assert.deepEqual(points.map(p=>[Math.round(p.x),Math.round(p.y)]),[[10,50],[60,160],[100,230],[110,250]]);
+ assert.deepEqual(pointAlongPath(points,1/3),points[1]);
+ assert.deepEqual(pointAlongPath(points,1),points.at(-1));
+});
+
+test('picker motion follows the Hue slider when the panel moves and the viewport changes',()=>{
+ const state=boundsNorm=>({elements:[{name:'Color picker reticle'},{role:'Slider',name:'Hue',boundsNorm}]});
+ const step={window:{process:'Figma'},event:'dragDrop',
+   capture:{preState:state([.5,.75,.25,.125]),details:{bboxNorm:[.5,.25,.25,.5]}},
+   motion:{start:[0,0],points:[[.5,.75]],end:[1,1]}};
+ const view=state([.25,.5,.125,.0625]);
+ assert.deepEqual(pickerMotion(step,view),{start:[.25,.25],points:[[.3125,.4375]],end:[.375,.5]});
+ assert.equal(pickerMotion(step,{elements:[]}),null);
+ assert.equal(pickerMotion({...step,event:'click'},view),undefined);
+});

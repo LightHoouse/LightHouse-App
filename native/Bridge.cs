@@ -101,6 +101,39 @@ class Bridge {
   static bool IsCoarseType(ControlType type){
     return type==ControlType.Window||type==ControlType.Document||type==ControlType.Pane||type==ControlType.Custom||type==ControlType.Group;
   }
+  // Restrict capture to Figma's numeric layout controls. Never copy editable
+  // text, layer names or the document's other field values into a snapshot.
+  static AutomationElement NamedGroup(AutomationElement root,string name,TreeScope scope){
+    return root.FindFirst(scope,new AndCondition(
+      new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Group),
+      new PropertyCondition(AutomationElement.NameProperty,name),
+      new PropertyCondition(AutomationElement.IsOffscreenProperty,false)));
+  }
+  static string FigmaSize(IntPtr h){
+    try{
+      var panel=NamedGroup(AutomationElement.FromHandle(h),"Right sidebar",TreeScope.Descendants);
+      if(panel==null)return null;
+      var dimensions=NamedGroup(panel,"Dimensions",TreeScope.Children);
+      if(dimensions==null)return null;
+      var text=panel.FindFirst(TreeScope.Children,new AndCondition(
+        new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Text),
+        new PropertyCondition(AutomationElement.IsOffscreenProperty,false)));
+      if(text==null||!Regex.IsMatch(text.Current.Name,@"^(Rectangle|Polygon|Ellipse|Star|Line|Arrow)$"))return null;
+      string result="Figma size "+text.Current.Name;
+      foreach(string axis in new[]{"Width","Height"}){
+        var group=NamedGroup(dimensions,axis,TreeScope.Children);
+        if(group==null)return null;
+        var field=group.FindFirst(TreeScope.Descendants,new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Edit));
+        if(field==null||field.Current.IsPassword||field.Current.IsOffscreen)return null;
+        object pattern;
+        if(!field.TryGetCurrentPattern(ValuePattern.Pattern,out pattern))return null;
+        string value=((ValuePattern)pattern).Current.Value;
+        if(!Regex.IsMatch(value,@"^[0-9]{1,7}(?:\.[0-9]{1,4})?$"))return null;
+        result+=" "+value;
+      }
+      return result;
+    }catch{return null;}
+  }
   static Dictionary<string,object> State(IntPtr h){
     if(!Allowed(h))throw new InvalidOperationException("Window is outside capture scope.");
     var names=new List<string>();var elements=new List<object>();
@@ -435,6 +468,11 @@ class Bridge {
   }
   static void DispatchStep(IntPtr window,long timestamp,Dictionary<string,object> row){
     if(!Follow)Enrich.Add(Tuple.Create(timestamp+400,window,row));
+    // Follow checks only numeric shape dimensions locally. The app sends
+    // the matched step ID to the class, never the student's dimensions.
+    else if(Object.Equals(row["event"],"dragDrop")&&ProcessName(window).Equals("Figma",StringComparison.OrdinalIgnoreCase)){
+      row["figmaSize"]=FigmaSize(window);
+    }
     Write(new {kind="step",step=row});
   }
   static IntPtr OnMouse(int code,IntPtr message,IntPtr data) {
@@ -627,7 +665,8 @@ class Bridge {
           var p=item.Item2.point;if(RecordAll)Window=item.Item3;
           if(item.Item1==0x20A){
             string sdir=(short)(item.Item2.mouseData>>16)>0?"up":"down";
-            if(Window==LastScrollWin&&sdir==LastScrollDir&&tick-LastScroll<450)continue;
+            if(Window==LastScrollWin&&sdir==LastScrollDir&&tick-LastScroll<450&&
+               !ProcessName(Window).Equals("Figma",StringComparison.OrdinalIgnoreCase))continue;
             LastScroll=tick;LastScrollWin=Window;LastScrollDir=sdir;
           }
           if(!drag&&message!=0x20A&&savedTarget!=null){
@@ -646,6 +685,10 @@ class Bridge {
           if(message==0x20A){var container=element;while(container!=null&&InWindow(container)){object pattern;if(container.TryGetCurrentPattern(ScrollPattern.Pattern,out pattern)){element=container;break;}container=TreeWalker.ControlViewWalker.GetParent(container);}}
           double[] pointNorm=null;
           bool coarse=false;
+          if(message==0x20A&&element!=null&&ProcessName(Window).Equals("Figma",StringComparison.OrdinalIgnoreCase)){
+            var box=element.Current.BoundingRectangle;
+            if(box.Width>0&&box.Height>0)pointNorm=new[]{Unit((p.x-box.X)/box.Width),Unit((p.y-box.Y)/box.Height)};
+          }
           if(!drag&&message!=0x20A){
             if(element==null)coarse=true;
             else{
@@ -675,7 +718,13 @@ class Bridge {
           if(focused!=null&&(focused.Current.ControlType==ControlType.Edit||focused.Current.ControlType==ControlType.ComboBox||focused.Current.ControlType==ControlType.Document))Emit("type",focused,null);
         }
         if(StopRequested||(PendingClick!=null&&tick-PendingClickAt>=SystemInformation.DoubleClickTime))FlushPendingClick();
-        for(int i=Enrich.Count-1;i>=0;i--){var item=Enrich[i];if(tick>=item.Item1||StopRequested){try{var post=State(item.Item2);((Dictionary<string,object>)item.Item3["capture"])["postState"]=post;Prior[item.Item2.ToInt64()]=post;Write(new {kind="enrichment",step=item.Item3});}catch{}Enrich.RemoveAt(i);}}
+        for(int i=Enrich.Count-1;i>=0;i--){var item=Enrich[i];if(tick>=item.Item1||StopRequested){try{var post=State(item.Item2);
+          if(Object.Equals(item.Item3["event"],"dragDrop")&&ProcessName(item.Item2).Equals("Figma",StringComparison.OrdinalIgnoreCase)){
+            string size=FigmaSize(item.Item2);
+            var labels=(List<string>)post["visibleNames"];
+            if(size!=null&&labels.Count<350)labels.Add(size);
+          }
+          ((Dictionary<string,object>)item.Item3["capture"])["postState"]=post;Prior[item.Item2.ToInt64()]=post;Write(new {kind="enrichment",step=item.Item3});}catch{}Enrich.RemoveAt(i);}}
         if(StopRequested){Application.ExitThread();return;}
         var foreground=GetForegroundWindow();
         var observed=(RecordAll?Allowed(foreground):foreground==Window)?foreground:IntPtr.Zero;
@@ -875,7 +924,10 @@ class Bridge {
       double nx=Convert.ToDouble(bboxNorm[0]),ny=Convert.ToDouble(bboxNorm[1]),nw=Convert.ToDouble(bboxNorm[2]),nh=Convert.ToDouble(bboxNorm[3]);
       bounds=new System.Windows.Rect(wr.left+nx*(wr.right-wr.left),wr.top+ny*(wr.bottom-wr.top),Math.Max(1,nw*(wr.right-wr.left)),Math.Max(1,nh*(wr.bottom-wr.top)));
     } else {throw new Exception("Target missing");}
-    bool keyboard=action=="keypress"||action=="type";
+    bool precise=action=="dragDrop"&&gesture!=null&&gesture.ContainsKey("preciseShape")&&Object.Equals(gesture["preciseShape"],true);
+    string expectedSize=precise&&gesture.ContainsKey("expectedSize")?gesture["expectedSize"] as string:null;
+    long verifyAt=0;
+    bool keyboard=action=="keypress"||action=="type"||precise;
     var hooksReady=new ManualResetEventSlim();
     var hookThread=new Thread(()=>{
       using(var lifetime=new System.Windows.Forms.Timer()){
@@ -900,6 +952,23 @@ class Bridge {
     System.Windows.Rect lastEmitted=bounds;
     timer.Tick+=(s,a)=>{
       try{
+        if(verifyAt>0){
+          while(Pending.Count>0)Pending.Dequeue();
+          while(Shortcuts.Count>0)Shortcuts.Dequeue();
+          while(TypedPending.Count>0)TypedPending.Dequeue();
+          long tick=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+          if(tick<verifyAt)return;
+          verifyAt=tick+700;
+          if(!IsWindowVisible(Window)){Write(new {kind="target-lost"});Application.ExitThread();return;}
+          string actual=FigmaSize(Window);
+          if(actual==expectedSize){Write(new {kind="gesture-completed"});Application.ExitThread();return;}
+          Write(new {kind="size-mismatch",actual=actual});
+          return;
+        }
+        // A tool shortcut or a changed viewport invalidates the toolbar snapshot.
+        if(precise&&(TypedPending.Count>0||Shortcuts.Count>0)){
+          Write(new {kind="target-lost"});Application.ExitThread();return;
+        }
         while(TypedPending.Count>0){var inputWindow=TypedPending.Dequeue();if(action=="type"&&inputWindow==Window){var focused=AutomationElement.FocusedElement;if(focused!=null&&InWindow(focused)&&Editable(focused.Current.ControlType)&&!focused.Current.IsPassword){Write(new {kind="gesture-completed"});Application.ExitThread();return;}}}
         while(Shortcuts.Count>0){var command=Shortcuts.Dequeue();if(action=="keypress"&&gesture!=null&&gesture.ContainsKey("key")&&(string)gesture["key"]==command.Item2&&MatchesModifiers(gesture,command.Item3)){Write(new {kind="gesture-completed"});Application.ExitThread();return;}}
         while(Pending.Count>0){var item=Pending.Dequeue();var p=item.Item2.point;
@@ -919,16 +988,24 @@ class Bridge {
             var end=gesture.ContainsKey("end")?gesture["end"] as System.Collections.ArrayList:null;
             if(start!=null&&end!=null&&start.Count>=2&&end.Count>=2){
               double sx=bounds.X+Convert.ToDouble(start[0])*bounds.Width,sy=bounds.Y+Convert.ToDouble(start[1])*bounds.Height,ex=bounds.X+Convert.ToDouble(end[0])*bounds.Width,ey=bounds.Y+Convert.ToDouble(end[1])*bounds.Height;
+              if(precise&&item.Item1==0x20A){Write(new {kind="target-lost"});Application.ExitThread();return;}
+              double tolerance=gesture.ContainsKey("precisePicker")&&Object.Equals(gesture["precisePicker"],true)?6:precise?Math.Max(4,Math.Min(12,Math.Min(Math.Abs(ex-sx),Math.Abs(ey-sy))*0.08)):56;
               bool middle=gesture.ContainsKey("button")&&(string)gesture["button"]=="middle";
               if(item.Item1==(middle?0x207:0x201)){
-                dragStart=MatchesModifiers(gesture,item.Item4)&&Math.Abs(p.x-sx)<=56&&Math.Abs(p.y-sy)<=56?(Point?)p:null;
+                dragStart=MatchesModifiers(gesture,item.Item4)&&Math.Abs(p.x-sx)<=tolerance&&Math.Abs(p.y-sy)<=tolerance?(Point?)p:null;
+                if(precise&&!dragStart.HasValue){Write(new {kind="target-lost"});Application.ExitThread();return;}
                 dragMoved=false;waypointReached=false;
                 waypoint=dragStart.HasValue?DragWaypoint(gesture,bounds):null;
               }
               if(item.Item1==(middle?0x208:0x202)){
                 bool moved=dragStart.HasValue&&(dragMoved||new System.Windows.Vector(p.x-dragStart.Value.x,p.y-dragStart.Value.y).Length>=16);
-                completed=moved&&(!waypoint.HasValue||waypointReached)&&Math.Abs(p.x-ex)<=56&&Math.Abs(p.y-ey)<=56;
+                if(precise&&dragStart.HasValue){
+                  var dx=p.x-dragStart.Value.x;var dy=p.y-dragStart.Value.y;
+                  moved=(dx!=0||dy!=0)&&Math.Abs(dx-(ex-sx))<=tolerance&&Math.Abs(dy-(ey-sy))<=tolerance;
+                }
+                completed=moved&&(!waypoint.HasValue||waypointReached)&&Math.Abs(p.x-ex)<=tolerance&&Math.Abs(p.y-ey)<=tolerance;
                 dragStart=null;
+                if(precise&&!completed){Write(new {kind="target-lost"});Application.ExitThread();return;}
               }
             }
           }
@@ -947,6 +1024,10 @@ class Bridge {
             firstClickPosition=p;
             firstClickTime=item.Item2.time;
             if(!second)continue;
+          }
+          if(completed&&expectedSize!=null){
+            verifyAt=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()+400;
+            return;
           }
           if(completed){Write(new {kind=action=="scroll"||action=="dragDrop"||action=="keypress"?"gesture-completed":"target-clicked"});Application.ExitThread();return;}
         }

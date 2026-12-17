@@ -3,9 +3,11 @@
 // Lighthouse anything; this is how the class view still knows where they are.
 // Only the id of a matched step ever leaves the PC.
 
+import { recordedSize, shapeTool } from './figma-guide.js';
+
 export type FollowTarget = { automationId?: string; name?: string; controlType?: string };
-export type FollowStep = { stepId: string; seq: number; event: string; target?: FollowTarget; window?: { process?: string; url?: string | null }; key?: string; modifiers?: string[] };
-export type FollowEvent = { event: string; target?: FollowTarget; window?: { process?: string; url?: string | null }; key?: string; modifiers?: string[] };
+export type FollowStep = { motion?: {start:number[];end:number[]}; direction?:string; stepId: string; seq: number; event: string; target?: FollowTarget; window?: { process?: string; url?: string | null }; key?: string; modifiers?: string[] };
+export type FollowEvent = { figmaSize?: string; motion?: {start:number[];end:number[]}; direction?:string; event: string; target?: FollowTarget; window?: { process?: string; url?: string | null }; key?: string; modifiers?: string[] };
 
 export const FOLLOW_LOOKAHEAD = 12;
 const CANVAS_LOOKAHEAD = 3;
@@ -43,7 +45,35 @@ function targetsMatch(recorded?: FollowTarget, seen?: FollowTarget): boolean {
 export function matchFollow(plan: FollowStep[], position: number, seen: FollowEvent, lookahead = FOLLOW_LOOKAHEAD): number {
   const app = appKey(seen.window?.process);
   // Everyone scrolls all the time; a scroll says nothing about progress.
-  if (!app || seen.event === 'scroll') return -1;
+  if (!app) return -1;
+  // Figma canvas events reuse react-page. A later drag is not evidence
+  // for missing tool selections, and a picker drag isn't a shape.
+  if (app === 'figma' && plan.some(s => s.motion && appKey(s.window?.process) === app)) {
+    const next = plan[position + 1];
+    if (!next || appKey(next.window?.process) !== app || !eventsMatch(next, seen)) return -1;
+    if (seen.event === 'scroll') {
+      return next.direction === seen.direction &&
+        [...(next.modifiers ?? [])].sort().join('+') === [...(seen.modifiers ?? [])].sort().join('+') ? position + 1 : -1;
+    }
+    if (next.motion) {
+      const tool = shapeTool(next, plan);
+      if (tool) {
+        const expected = recordedSize(next);
+        if (expected ? seen.figmaSize !== expected.label : !seen.figmaSize?.startsWith('Figma size ' + tool + ' ')) return -1;
+      }
+      const actual = seen.motion;
+      if (!actual || !targetsMatch(next.target, seen.target)) return -1;
+      for (const axis of [0, 1]) {
+        const size = next.motion.end[axis] - next.motion.start[axis];
+        const delta = actual.end[axis] - actual.start[axis];
+        if (Math.abs(size - delta) > Math.max(.003, Math.abs(size) * .08) ||
+            Math.abs(next.motion.start[axis] - actual.start[axis]) > .01) return -1;
+      }
+      return position + 1;
+    }
+    return seen.event === 'keypress' || targetsMatch(next.target, seen.target) ? position + 1 : -1;
+  }
+  if (seen.event === 'scroll') return -1;
   const shortcut = seen.event === 'keypress';
   const canvas = !shortcut && isCanvas(seen.target);
   const limit = Math.min(plan.length - 1, position + (canvas ? CANVAS_LOOKAHEAD : lookahead));
