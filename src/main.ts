@@ -3310,6 +3310,7 @@ async function guide(input: any) {
       command.step.target,
       snap.elements,
       resolution.windowBounds,
+      command.step.capture?.details?.bboxNorm,
     );
     if (fromSnap) {
       effectiveBboxNorm = fromSnap.bboxNorm;

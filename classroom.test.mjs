@@ -82,3 +82,12 @@ test('students who finished every recorded step while recording are caught up, n
  assert.equal(view.parts.length,1);
  assert.equal(view.parts[0].live,true);
 });
+
+test('preserve complete color labels while masking other numeric codes', () => {
+  for (const label of ['Fill teks \u2192 #166534', 'Solid color hex: 123456', 'Stroke \u2192 #166534']) {
+    assert.equal(redactText(label), label);
+  }
+  for (const label of ['OTP #166534', '#166534', 'Fill \u2192 #1665347', 'Fill \u2192 #166534 OTP 123456']) {
+    assert.doesNotMatch(redactText(label), /\d{6}/);
+  }
+});

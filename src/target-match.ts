@@ -118,6 +118,7 @@ export function matchStudentElement(
   target: TargetSpec,
   elements: SnapshotElement[] | undefined,
   windowBounds: WindowBounds | null | undefined,
+  recordedBounds?: number[] | null,
 ): { bounds: WindowBounds; bboxNorm: number[]; strategy: string; matchedName: string } | null {
   if (!Array.isArray(elements) || !elements.length || !windowBounds || windowBounds.width <= 0 || windowBounds.height <= 0) {
     return null;
@@ -127,7 +128,7 @@ export function matchStudentElement(
   const wantRole = (target.controlType || '').trim().toLowerCase();
   if (!wantId && !wantName) return null;
 
-  let best: { score: number; area: number; el: SnapshotElement; bboxNorm: number[]; strategy: string } | null = null;
+  const leaders: { score: number; el: SnapshotElement; bboxNorm: number[]; strategy: string }[] = [];
   for (const el of elements) {
     const b = el?.boundsNorm;
     if (!Array.isArray(b) || b.length !== 4 || !b.every(v => typeof v === 'number' && Number.isFinite(v)) || b[2] <= 0 || b[3] <= 0) {
@@ -168,11 +169,25 @@ export function matchStudentElement(
     const area = b[2] * b[3];
     if (area > 0.5) score -= 40;
 
-    if (!best || score > best.score || (score === best.score && area < best.area)) {
-      best = { score, area, el, bboxNorm: b, strategy };
-    }
+    if (leaders.length && score < leaders[0].score) continue;
+    if (leaders.length && score > leaders[0].score) leaders.length = 0;
+    leaders.push({ score, el, bboxNorm: b, strategy });
   }
-  if (!best) return null;
+  if (!leaders.length) return null;
+  let best = leaders[0];
+  if (leaders.length > 1) {
+    // A repeated label (e.g. Figma Fill vs Selection colors) needs a unique
+    // hit at the recorded center. UIA enumeration order and area are unstable.
+    if (!Array.isArray(recordedBounds) || recordedBounds.length !== 4 ||
+        !recordedBounds.every(Number.isFinite)) return null;
+    const [x, y, w, h] = recordedBounds;
+    if (w <= 0 || h <= 0) return null;
+    const hits = leaders.filter(({ bboxNorm: [left, top, width, height] }) =>
+      Math.abs(x + w / 2 - left - width / 2) < Math.min(w, width) / 2 &&
+      Math.abs(y + h / 2 - top - height / 2) < Math.min(h, height) / 2);
+    if (hits.length !== 1) return null;
+    best = hits[0];
+  }
   const [nx, ny, nw, nh] = best.bboxNorm;
   return {
     strategy: best.strategy,

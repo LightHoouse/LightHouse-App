@@ -365,3 +365,18 @@ test('Figma Polygon/Triangle slot exposes matchedName and detectActiveTool ignor
 
 
 
+test('duplicate Figma controls require a unique recorded position in either UIA order', () => {
+  const target = { name: 'Color', controlType: 'ComboBox', automationId: '' };
+  const win = { x: 13, y: 60, width: 1734, height: 869 };
+  const rows = [0.734, 0.889, 0.918].map(y => ({
+    role: 'ComboBox', name: 'Color', enabled: true, boundsNorm: [0.78, y, 0.155, 0.023],
+  }));
+  for (const elements of [rows, [...rows].reverse()]) {
+    for (const row of rows) {
+      assert.deepEqual(matchStudentElement(target, elements, win, row.boundsNorm)?.bboxNorm, row.boundsNorm);
+    }
+    assert.equal(matchStudentElement(target, elements, win), null);
+    assert.equal(matchStudentElement(target, elements, win, [0.78, 0.5, 0.155, 0.023]), null);
+    assert.equal(matchStudentElement(target, [...elements, rows[0]], win, rows[0].boundsNorm), null);
+  }
+});
