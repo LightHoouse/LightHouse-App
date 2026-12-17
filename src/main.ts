@@ -3321,6 +3321,12 @@ async function guide(input: any) {
         fromSnap.matchedName.toLowerCase() !== wantName.toLowerCase()
       ) {
         toolGroupNote = `Click "${fromSnap.matchedName}" (or its dropdown arrow) and select "${wantName}".`;
+      } else if (fromSnap.strategy === "snapshot-color-swatch" && wantName) {
+        const wantHex = wantName.replace(/^solid color hex:\s*#?/i, "").trim();
+        const curHex = String(fromSnap.matchedName || "")
+          .replace(/^solid color hex:\s*#?/i, "")
+          .trim();
+        toolGroupNote = `Click the fill color swatch${curHex ? ` (#${curHex})` : ""}${wantHex ? ` to pick #${wantHex}` : ""}.`;
       }
       resolution = {
         resolved: true,
