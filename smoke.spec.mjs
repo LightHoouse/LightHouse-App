@@ -37,7 +37,7 @@ async function fixture(title,executable=fixturePath,mode){
 }
 const drive=(action,handle,id='saveButton')=>execFileSync(fixturePath,[action,handle,id],{windowsHide:true,timeout:15000});
 const nativeBridge=()=>process.env.LIGHTHOUSE_TEST_EXE?path.join(path.dirname(process.env.LIGHTHOUSE_TEST_EXE),'resources','native','LighthouseBridge.exe'):path.resolve('native/bin/LighthouseBridge.exe');
-if (process.env.LIGHTHOUSE_PROJECT_E2E === '1') {
+if (['1','properties'].includes(process.env.LIGHTHOUSE_PROJECT_E2E)) {
  const { registerProjectTests } = await import('./scripts/project-e2e.mjs');
  registerProjectTests({ launch, backendUrl, nativeBridge });
 }

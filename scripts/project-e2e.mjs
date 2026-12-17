@@ -3,13 +3,28 @@
 import { test } from '@playwright/test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { localCrypto } from '../dist/local-crypto.js';
 import { cursorTip } from '../dist/guide-geometry.js';
 import { projects } from './drawing-projects.mjs';
 import { installDesktop, recordingFor } from './project-desktop.mjs';
+import { randomUUID } from 'node:crypto';
+import { redactText } from '../dist/redact.js';
+
+// This isolates guide sequencing, targeting and transport. Each checklist
+// instruction is a labelled target, not an assertion about editor rendering.
+function checklistRecording(p) {
+  const window = p.app === 'Paint' ? { process: 'mspaint', title: 'Untitled - Paint' }
+    : { process: 'chrome', title: 'Student – Figma - Google Chrome', url: 'https://www.figma.com' };
+  const createdAt = Date.now() - 90000;
+  const steps = p.steps.map((text, i) => ({
+    eventId: randomUUID(), event: 'click', window, timestamp: createdAt + i * 700,
+    target: { name: redactText(text), controlType: 'Button', automationId: '' }
+  }));
+  return { format: 'lighthouse-recording', version: 1, name: p.name, createdAt, steps };
+}
 
 async function importLesson(owner, lesson) {
   const file = path.join(owner.profile, 'project.lighthouse');
@@ -29,6 +44,13 @@ async function importLesson(owner, lesson) {
 
 async function replay(student, chat, project, lesson) {
   await student.application.evaluate((_, app) => globalThis.drawingDesktop.reset(app), project.app);
+  if (project.steps) await student.application.evaluate((_, labels) => {
+    const controls = [...new Set(labels)].map((name, i) => ({
+      name, role: 'Button', automationId: '', enabled: true, selected: null, checkedValue: null, expanded: null,
+      boundsNorm: [.68 + (i % 3) * .1, .07 + Math.floor(i / 3) * .06, .08, .04],
+    }));
+    globalThis.drawingDesktop.controls = () => controls;
+  }, lesson.steps.map(s => s.target.name));
   await student.panel.evaluate(() => window.lighthouse.openChat());
   const first = await chat.evaluate(name => window.lighthouse.guide({ question: 'Pilih ' + name }), lesson.steps[0].target.name);
   assert.equal(first.resolved, true, first.reason || first.message);
@@ -54,7 +76,7 @@ async function replay(student, chat, project, lesson) {
     return { actions, objects };
   });
   assert.deepEqual(actual.actions, lesson.steps.map(step => [step.event, step.target.name, step.key || '']));
-  assert.deepEqual(actual.objects, project.objects.map(({ text, ...shape }) => text ? { ...shape, typed: true } : shape));
+  if (!project.steps) assert.deepEqual(actual.objects, project.objects.map(({ text, ...shape }) => text ? { ...shape, typed: true } : shape));
 }
 
 async function checkClassroom(owner, backendUrl, token, lesson) {
@@ -81,19 +103,26 @@ async function checkClassroom(owner, backendUrl, token, lesson) {
 }
 
 export function registerProjectTests({ launch, backendUrl, nativeBridge }) {
-  assert.equal(projects.length, 100);
-  assert.equal(new Set(projects.map(p => p.name)).size, 100);
+  const properties = process.env.LIGHTHOUSE_PROJECT_E2E === 'properties';
+  const suite = properties ? JSON.parse(readFileSync('../demo/Lighthouse-201-300/skenario.json','utf8')).cases : projects;
+  const lessonFor = properties ? checklistRecording : recordingFor;
+  assert.equal(suite.length,100);
+  if(properties)mkdirSync('../demo/class-qa',{recursive:true});
+  assert.equal(new Set(suite.map(p => p.name)).size, 100);
   // Compare the actual gestures after removing text, IDs and timestamps.
-  const sequences = projects.map(project => JSON.stringify(recordingFor(project).steps.map(
+  const sequences = suite.map(project => JSON.stringify(lessonFor(project).steps.map(
     ({ event, target, motion, key }) => [event, target.name, motion, key],
   )));
-  assert.equal(new Set(sequences).size, projects.length, 'Duplicate project workflow');
-  for (const app of ['Figma', 'Paint']) assert.equal(projects.filter(p => p.app === app).length, 50);
-  for (let start = 0; start < projects.length; start += 5) {
-    const group = projects.slice(start, start + 5);
+  assert.equal(new Set(sequences).size, suite.length, 'Duplicate project workflow');
+  assert.equal(suite.filter(p => p.app === 'Figma').length, properties?80:50);
+  assert.equal(suite.filter(p => p.app === 'Paint').length, properties?20:50);
+  for (let start = 0; start < suite.length; start += 5) {
+    const group = suite.slice(start, start + 5);
     const app = group[0].app;
-    test('Drawing projects ' + app + ' ' + (start + 1) + '-' + (start + group.length), async ({}, testInfo) => {
-      test.setTimeout(135000);
+    const title=properties ? 'Property checklist '+app+' '+group[0].id+'-'+group.at(-1).id
+      : 'Drawing projects '+app+' '+(start+1)+'-'+(start+group.length);
+    test(title, async ({}, testInfo) => {
+      test.setTimeout(properties?240000:135000);
       assert.ok(!process.env.LIGHTHOUSE_E2E_URL && !process.env.LAB_AI_URL, 'Local test backend required');
       const owner = await launch();
       const results = [];
@@ -113,12 +142,13 @@ export function registerProjectTests({ launch, backendUrl, nativeBridge }) {
         });
         for (const project of group) {
           await test.step(project.name, async () => {
-            const lesson = recordingFor(project);
+            const lesson = lessonFor(project);
             assert.ok(lesson.steps.length >= 20);
             await importLesson(owner, lesson);
             await replay(student, chat, project, lesson);
             await checkClassroom(owner, backendUrl, token, lesson);
-            results.push({ app, name: project.name, steps: lesson.steps.length, objects: project.objects.length, passed: true });
+            results.push({ id: project.id, app, name: project.name, steps: lesson.steps.length, objects: project.objects?.length, passed: true });
+            if(properties)writeFileSync('../demo/class-qa/'+project.id+'.guide.json',JSON.stringify(results.at(-1)));
             console.log(app, results.length, project.name, lesson.steps.length, 'actions passed');
           });
         }

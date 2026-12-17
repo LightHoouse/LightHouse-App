@@ -211,3 +211,30 @@ See [action coverage](docs/action-coverage.md) for the tested gesture model and 
 Installing version 0.3.2 or later registers `.lighthouse` as **Lighthouse Recording** with the Lighthouse icon. Double-click opens a preview, then an assistant can add it to their current class. No file is uploaded until import is confirmed. If Windows has a previous default association, choose **Open with > Lighthouse**. Unpacked development builds do not register file icons.
 
 Import preview reference: [Podia on Mobbin](https://mobbin.com/screens/0f4b44b3-bcb0-4c19-80c9-414a89581eab).
+## Property checklist and classroom QA (Windows, 0.3.63)
+
+Run from the app repository with the sibling backend built, Node dependencies installed,
+and a packaged Lighthouse build at `../demo/lighthouse-0.3.63/win-unpacked/Lighthouse.exe`.
+Use a dedicated desktop. Electron tests open multiple windows.
+
+```powershell
+npm.cmd run build
+node scripts/property-scenarios.mjs
+node scripts/class-probe.mjs
+$env:LIGHTHOUSE_PROJECT_E2E='properties'
+$env:LIGHTHOUSE_TEST_EXE=(Resolve-Path ../demo/lighthouse-0.3.63/win-unpacked/Lighthouse.exe).Path
+node node_modules/@playwright/test/cli.js test -g 'Property checklist'
+Remove-Item Env:LIGHTHOUSE_PROJECT_E2E,Env:LIGHTHOUSE_TEST_EXE
+node scripts/class-evidence.mjs
+```
+
+The load probe starts an isolated local backend on port 43826. It imports checklist labels
+through a packaged assistant, checks empty progress, simulates 30, 40 and 50 concurrent
+student API sessions, and verifies each student's progress through the assistant.
+The separate two-client test uses simulated labelled buttons for every instruction.
+Neither test verifies editor rendering. Keep a fresh output directory for each run
+to avoid mixing evidence. The report reads optional panel snapshots and AI responses
+from `../demo/class-qa`. Run `node scripts/panel-probe.mjs HWND state-name` on
+an isolated Untitled Figma QA page for read-only target matching. Running
+`node scripts/property-guide.mjs ../demo/class-qa/ai --production` separately
+creates a real temporary class and sends one targeted AI question per checklist.
