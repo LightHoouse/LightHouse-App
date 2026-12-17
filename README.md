@@ -124,6 +124,32 @@ npx playwright test -g "Live drawing Figma" --output=test-results/live-figma
 npx playwright test -g "Live drawing Paint" --output=test-results/live-paint
 ```
 
+### 200-project production exercise
+
+The original 100 projects and 100 more designs are defined in `scripts/extended-projects.mjs`. After a build, run `node --test scripts/drawing-workflows.test.mjs` for a local check. It sends no requests and does not control the desktop.
+
+The production exercise is opt-in. It creates a real, temporary Lighthouse classroom, sends example recordings and a question per project to the production service, and consumes AI capacity. The student requests the first step, verifies the response source and step ID, then uses the ordered recording returned by the service. Desktop input comes from the Windows test worker. The worker checks visual changes and stores cropped canvas screenshots locally. The API client sends the completed step IDs via `/v1/follow` and checks them via `/v1/classroom`. This covers API and editor integration. It does not check Electron's automatic input detection, its chat UI or a second physical machine.
+
+Use a fresh directory for each exercise. Run the API process in one terminal and the Windows worker in another. The worker moves the pointer, types test labels and clears its previous test drawing between projects. Use only a new, blank Paint document and a dedicated blank Figma page in an Untitled file in Edge. The Figma page may sync. These scripts are calibrated for a 1760 × 990 desktop, English tool names, a maximized Paint canvas, and the Edge window bounds in `desktop-drawings.py`. Readjust the geometry and check controls before using a different layout. The worker needs Python with pywin32, Pillow and NumPy. Run only one worker at a time. Switch to the editor before starting it. Obtain handles from `native/bin/LighthouseBridge.exe windows`.
+
+```powershell
+node scripts/production-drawings.mjs ../demo/live-200 --production
+# In a second terminal, with the intended window handle set in each variable
+py -X utf8 scripts/desktop-drawings.py ../demo/live-200 Paint $paintHandle --drive
+py -X utf8 scripts/desktop-drawings.py ../demo/live-200 Figma $figmaHandle --drive
+```
+
+Creating a file named `PAUSE` inside the run directory stops the desktop worker before more input. Creating `STOP` ends the API process after the current requests and closes the classroom. The API process also closes the classroom after all confirmations. Wait for the close message. Credentials stay in process memory. To resume the desktop worker with the same running API process, remove the pause flag and start on a clean test canvas. Inspect any incomplete drawing first.
+
+```powershell
+py scripts/audit-drawings.py ../demo/live-200
+node scripts/production-report.mjs ../demo/live-200
+```
+
+The report includes only projects that pass the audit. Check the summary against 200 and inspect any shapes in `review.json`. The audit checks unique screenshots, step counts, the selected AI step, sampled Paint outlines, Figma fills, line contrast and label regions. Text labels come from the local recipe. Visual checks cannot establish that every character is correct. Figma may assign a white stroke when continuing a line on a white background. The worker checks the stroke swatch and can set it to black, recording the intervention in `*.contrast.json`. Extra controls for contrast, selection and cleanup are excluded from lesson counts.
+
+For a targeted rerun use a new output directory and append the same space-separated project numbers to both the API and desktop commands. Run the audit on that directory. Use `node scripts/collect-drawings.mjs DEST ORIGINAL RERUN` to assemble a new evidence folder once all projects are verified. Additional rerun folders can follow. Run the audit and report commands again on the assembled folder. The first screenshots remain in `awal` for comparison. The exported sample recordings use fresh IDs and timestamps.
+
 ## Releases
 
 Push a `vX.Y.Z` tag matching `package.json` after adding `docs/releases/X.Y.Z.md`. CI checks the source, records and resolves real native controls with two clients, packages the app, and repeats the test against the packaged executable. Only that tested installer is published, with `release-manifest.json` and `SHA256SUMS.txt`. Branch builds create artifacts without publishing releases. There is no automatic updater yet.

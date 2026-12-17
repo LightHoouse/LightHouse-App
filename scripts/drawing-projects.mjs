@@ -71,7 +71,7 @@ function screens([brand, entry, first, second, item, list, detail, action], inde
 }
 
 // Backgrounds leave the lower centre free for the foreground subject.
-const scenes = [
+export const scenes = [
   ['desa', [oval(80, 60, 95, 95), triangle(480, 115, 310, 245), triangle(650, 75, 320, 285),
     rect(70, 240, 200, 150), triangle(45, 125, 250, 115), rect(142, 305, 52, 85), line(25, 390, 950, 0)]],
   ['kota', [line(15, 380, 965, 0), ...repeat(4, i => {

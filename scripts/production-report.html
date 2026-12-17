@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="id"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lighthouse · Pengujian desktop</title>
+<style>
+*{box-sizing:border-box}
+body{background:#f3f5f9;margin:0;font:15px/1.52 system-ui;color:#16263d}
+main{max-width:1320px;margin:auto;padding:30px 4vw}
+header,.heading,.numbers{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+small{font-size:12px;font-weight:600;color:#526380}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(23px,3vw,34px);letter-spacing:-1px}h2{font-size:22px}h3{font-size:16px}
+.numbers{justify-content:start;margin:18px 0 24px;gap:10px}
+.numbers div{padding:10px 18px;background:#fff;border-radius:9px;flex:1;min-width:155px}
+.numbers strong{display:block;font-size:22px}
+.status{border-radius:20px;padding:7px 14px;background:#ddf6eb;color:#126348;font-weight:650}
+.layout{display:grid;grid-template-columns:300px 1fr;gap:18px}
+aside,article,details{background:white;border:1px solid #dfe4ef;border-radius:12px;padding:17px;min-width:0}
+button,input,select{font:inherit;border-radius:7px;padding:9px;border:1px solid #ccd4e0;background:white;color:inherit}
+button,summary{cursor:pointer}button:hover{background:#edf2fd}input,select{width:100%;margin-bottom:10px}
+nav{overflow:auto;max-height:74vh}nav button{display:block;text-align:left;border:0;width:100%;margin:2px 0}nav button[aria-current=true]{background:#e6edff;color:#1e469f;font-weight:650}
+nav small{display:block}
+img{display:block;margin:16px auto;max-height:53vh;object-fit:contain;width:100%;border:1px solid #e4e9f1;border-radius:8px;background:#fafafa}
+#reply{border-left:3px solid #3f6cdc;padding:8px 16px;margin:10px 0;background:#f5f8ff}
+details{margin-top:14px;padding:12px 16px}summary{font-weight:620}
+ol{max-height:245px;overflow:auto;margin:8px 0}
+footer{padding:20px 0;color:#485972}footer p{margin:8px 0}#attempts{font-size:14px}
+@media(max-width:780px){main{padding:18px 13px}.layout{grid-template-columns:1fr}nav{max-height:160px}.numbers div{min-width:135px;padding:10px}}
+</style>
+<main>
+<header><div><small>LIGHTHOUSE &nbsp; / &nbsp; WINDOWS · AI PRODUKSI</small><h1>Pengujian Figma dan Paint</h1></div><span id="status" class="status"></span></header>
+<div class="numbers" id="numbers"></div>
+<div class="layout"><aside>
+<input id="query" type="search" placeholder="Cari proyek atau nomor" aria-label="Cari proyek">
+<select id="app" aria-label="Aplikasi"><option value="">Semua aplikasi</option><option>Figma</option><option>Paint</option></select>
+<select id="batch" aria-label="Kelompok"><option value="">Semua proyek</option><option value="1">100 awal</option><option value="2">100 tambahan</option></select>
+<select id="review" aria-label="Penanganan"><option value="">Semua hasil</option><option value="color">Dengan koreksi warna</option><option value="repeat">Diulang setelah audit</option><option value="api">Gangguan AI</option></select>
+<nav id="list" aria-label="Proyek"></nav></aside>
+<article id="project">
+<div class="heading"><div><small id="id"></small><h2 id="title"></h2></div><span id="result" class="status"></span></div>
+<img id="image" alt="">
+<p id="correction"></p><details id="original"><summary>Lihat hasil awal sebelum uji ulang</summary><img id="earlier" alt="Kanvas sebelum uji ulang"></details>
+<h3>Jawaban AI produksi</h3><p id="reply"></p><small id="timing"></small>
+<div id="attempts"></div>
+<details><summary id="steps"></summary><ol id="actions"></ol></details>
+</article></div>
+<footer><h3>Cara membaca hasil</h3>
+<p>Gambar diambil langsung dari kanvas Windows. Klien pengujian mengunggah rekaman contoh lewat API Lighthouse, mengambil ulang urutannya sebagai mahasiswa dan meminta AI produksi memilih langkah pertama untuk setiap proyek. Skrip hanya melanjutkan saat AI mengembalikan langkah pertama yang benar. Jawaban ditampilkan apa adanya. Ketepatan setiap kalimat tidak dinilai otomatis.</p>
+<p>Skrip menjalankan langkah berikutnya memakai mouse dan keyboard Windows. Skrip memeriksa perubahan visual, melaporkan aksi melalui API follow, lalu mencocokkan ID yang diterima di classroom. Angka progres menunjukkan jumlah konfirmasi itu. Pengujian ini tidak mengukur deteksi otomatis oleh aplikasi Electron atau interaksi dua laptop.</p>
+<p>Koordinat memakai bidang rancangan 1.000 × 700. Isi teks contoh berasal dari rancangan lokal. Pemeriksaan piksel dan seleksi objek tidak membuktikan semua karakter atau ukuran persis sama. Gambar kanvas disimpan lokal. Tombol bantu untuk mengakhiri seleksi dan membersihkan kanvas tidak dihitung sebagai langkah rekaman.</p></footer>
+<p>Jika Figma memilih warna putih untuk garis di atas latar putih, skrip dapat mengubah warna garis ke hitam melalui panel properti. Ini tindakan tambahan di luar rekaman. Beberapa sambungan garis bergeser beberapa piksel. Status uji ulang visual berarti audit gambar akhir menemukan objek yang perlu dicek ulang. Percobaan kalibrasi dan proses yang berhenti di tengah jalan tidak dihitung sebagai proyek.</p>
+</main>
+<script>
+const data=/*RESULTS*/;
+const el=id=>document.getElementById(id);
+const num=n=>n.toLocaleString('id-ID');
+const total=k=>num(data.reduce((s,r)=>s+r[k],0));
+el('status').textContent=data.length+' / 200 terverifikasi';
+for(const [label,value] of [['Aksi dikonfirmasi',total('confirmed')],['Objek',total('objects')],['Proyek Figma',data.filter(r=>r.app==='Figma').length],['Proyek Paint',data.filter(r=>r.app==='Paint').length],['Koreksi warna',data.filter(r=>r.corrections.length).length],['Uji ulang visual',data.filter(r=>r.original).length]]){
+ const cell=document.createElement('div'),strong=document.createElement('strong');
+ strong.textContent=value;cell.append(strong,label);el('numbers').append(cell);
+}
+let current;
+function show(p){
+ current=p;el('id').textContent=p.app+' · Proyek '+p.id+' · '+p.objects+' objek';
+ el('title').textContent=p.name;el('image').src='data:image/png;base64,'+p.img;el('image').alt='Kanvas '+p.name;
+ el('result').textContent=p.confirmed+'/'+p.confirmed+' aksi';
+ el('original').hidden=!p.original;el('original').open=false;
+ if(p.original)el('earlier').src='data:image/png;base64,'+p.original;
+ el('correction').textContent=p.corrections.length?'Koreksi warna garis pada objek nomor '+p.corrections.join(', ')+'.':'';
+ const ai=p.attempts.at(-1);
+ el('reply').textContent=ai.explanation;el('timing').textContent='Langkah '+ai.seq+' · '+p.actions[0]+' · '+num(ai.ms)+' ms · '+p.attempts.length+' percobaan';
+ el('attempts').textContent=p.attempts.slice(0,-1).map(a=>a.error||(a.retest?'Pengujian awal diulang setelah audit gambar':'AI memilih langkah '+a.seq)).join(' · ');
+ el('steps').textContent='Lihat '+p.confirmed+' langkah';
+ el('actions').replaceChildren(...p.actions.map(a=>{const li=document.createElement('li');li.textContent=a;return li}));
+ el('actions').scrollTop=0;
+ for(const b of el('list').children)b.setAttribute('aria-current',b.value==p.id);
+}
+function filter(){
+ const q=el('query').value.toLocaleLowerCase().trim(),app=el('app').value,batch=+el('batch').value;
+ const review=el('review').value;
+ const filtered=data.filter(p=>(!review||(review==='color'?p.corrections.length:review==='repeat'?p.original:p.attempts.some(a=>a.error)))&&(!app||app===p.app)&&(!batch||batch===(p.id>100?2:1))&&(String(p.id).padStart(3,'0')+' '+p.name.toLowerCase()).includes(q));
+ el('list').replaceChildren(...filtered.map(p=>{const b=document.createElement('button'),s=document.createElement('small');b.value=p.id;
+ b.textContent=p.name;s.textContent='#'+p.id+' · '+p.app+' · '+p.confirmed+' aksi';b.append(s);b.onclick=()=>show(p);return b}));
+ el('project').hidden=!filtered.length;
+ if(filtered.length)show(filtered.includes(current)?current:filtered[0]);else el('list').textContent='Tidak ada hasil.';
+}
+el('query').oninput=el('app').onchange=el('batch').onchange=el('review').onchange=filter;filter();
+</script></html>
