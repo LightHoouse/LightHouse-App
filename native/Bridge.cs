@@ -131,7 +131,22 @@ class Bridge {
         if(!Regex.IsMatch(value,@"^[0-9]{1,7}(?:\.[0-9]{1,4})?$"))return null;
         result+=" "+value;
       }
-      return result;
+      // Read only the two named numeric controls in the Design sidebar.
+      var position=NamedGroup(panel,"Position",TreeScope.Children);
+      if(position==null)return result;
+      string offset="";
+      foreach(string axis in new[]{"X","Y"}){
+        var spinner=position.FindFirst(TreeScope.Descendants,new AndCondition(
+          new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Spinner),
+          new PropertyCondition(AutomationElement.NameProperty,axis+"-position")));
+        object pattern;
+        if(spinner==null||spinner.Current.IsPassword||spinner.Current.IsOffscreen||
+            !spinner.TryGetCurrentPattern(ValuePattern.Pattern,out pattern))return result;
+        var number=((ValuePattern)pattern).Current.Value;
+        if(!Regex.IsMatch(number,@"^-?[0-9]{1,7}(?:\.[0-9]{1,4})?$"))return result;
+        offset+=" "+axis+number;
+      }
+      return result+offset;
     }catch{return null;}
   }
   static Dictionary<string,object> State(IntPtr h){
@@ -961,7 +976,7 @@ class Bridge {
           verifyAt=tick+700;
           if(!IsWindowVisible(Window)){Write(new {kind="target-lost"});Application.ExitThread();return;}
           string actual=FigmaSize(Window);
-          if(actual==expectedSize){Write(new {kind="gesture-completed"});Application.ExitThread();return;}
+          if(actual==expectedSize||(actual!=null&&actual.StartsWith(expectedSize+" X",StringComparison.Ordinal))){Write(new {kind="gesture-completed"});Application.ExitThread();return;}
           Write(new {kind="size-mismatch",actual=actual});
           return;
         }

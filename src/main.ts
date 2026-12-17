@@ -52,7 +52,7 @@ import {
 } from "./recording-archive.js";
 import { MqttSyncController } from "./mqtt-sync.js";
 import { NativeClient } from "./native-client.js";
-import { pickerMotion, recordedSize, drawingPlan, firstMissing, shapeTool, drawingBlocker, isFigma, figmaZoom } from "./figma-guide.js";
+import { shapeMotion, pickerMotion, recordedSize, drawingPlan, firstMissing, shapeTool, drawingBlocker, isFigma, figmaZoom } from "./figma-guide.js";
 import { verifyOutcome } from "./outcome.js";
 import {
   inferActivatedTarget,
@@ -2842,7 +2842,8 @@ function watchTarget(
         if (event.kind === "size-mismatch") {
           const size = recordedSize(command.step);
           if (!size || !buddyBubble) return;
-          const text = "Select " + size.tool + " and set W " + size.width + " and H " + size.height + " in Design.";
+          const text = "Select " + size.tool + " and set W " + size.width + " and H " + size.height +
+            (size.x != null ? ", X " + size.x + " and Y " + size.y : "") + " in Design.";
           if (buddyBubble.text === text) return;
           gesturePath = undefined;
           activeGuideGeometry = undefined;
@@ -3297,7 +3298,9 @@ async function guide(input: any) {
     // rather than the snapshot sent with the original question.
     const live = await native(["snapshot", target.handle]).catch(() => ({}));
     if (requestVersion !== guideVersion) throw new Error("Question cancelled.");
-    const reason = drawingBlocker(command.step, tool, live);
+    const motion = shapeMotion(command.step, live);
+    const reason = drawingBlocker(command.step, tool, live) ||
+      (motion === null ? "Enlarge the Figma window to fit the drawing at this zoom." : undefined);
     if (reason) {
       pendingGuideCommand = command;
       reportGuideProgress(command, sessionAtStart, false, null, { blockedBy: "target" });
@@ -3305,6 +3308,12 @@ async function guide(input: any) {
         instruction: "Before drawing " + tool, reason };
     }
     command.shapeTool = tool;
+    if (motion && resolution.windowBounds) {
+      command = { ...command, originalStep: command.step, step: { ...command.step, motion } };
+      effectiveBboxNorm = [0,0,1,1];
+      effectivePointNorm = null;
+      resolution = { ...resolution, strategy:"window-bbox", resolved:true, bounds:resolution.windowBounds };
+    }
   }
   let toolGroupNote = "";
   if (target && inferred) {

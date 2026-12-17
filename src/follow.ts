@@ -59,7 +59,10 @@ export function matchFollow(plan: FollowStep[], position: number, seen: FollowEv
       const tool = shapeTool(next, plan);
       if (tool) {
         const expected = recordedSize(next);
-        if (expected ? seen.figmaSize !== expected.label : !seen.figmaSize?.startsWith('Figma size ' + tool + ' ')) return -1;
+        if (expected) {
+          if (seen.figmaSize !== expected.label && !(expected.x == null && seen.figmaSize?.startsWith(expected.label+' X'))) return -1;
+          if (expected.x != null && seen.motion && targetsMatch(next.target, seen.target)) return position + 1;
+        } else if (!seen.figmaSize?.startsWith('Figma size ' + tool + ' ')) return -1;
       }
       const actual = seen.motion;
       if (!actual || !targetsMatch(next.target, seen.target)) return -1;

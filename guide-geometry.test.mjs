@@ -49,3 +49,16 @@ test('picker motion follows the Hue slider when the panel moves and the viewport
  assert.equal(pickerMotion(step,{elements:[]}),null);
  assert.equal(pickerMotion({...step,event:'click'},view),undefined);
 });
+
+import {shapeMotion} from './dist/figma-guide.js';
+test('Figma shape dimensions survive viewport and DPI changes at a fixed zoom',()=>{
+ const toolbar=(w,h,d)=>({elements:[{role:'Button',name:'Shape tools',boundsNorm:[.4,.9,16*d/w,32*d/h]}]});
+ const step={motion:{start:[.3,.4],end:[.55,.6],points:[[.45,.45]]},capture:{preState:toolbar(1600,900,1),details:{bboxNorm:[0,0,1,1]}}};
+ for(const [width,height,scale] of [[1366,768,1],[1920,1080,1.25],[2560,1440,1.5],[3840,2160,2]]){
+   const path=dragPath({x:0,y:0,width,height},shapeMotion(step,toolbar(width,height,scale)));
+   assert.ok(Math.abs((path.at(-1).x-path[0].x)/scale-400)<.001);
+   assert.ok(Math.abs((path.at(-1).y-path[0].y)/scale-180)<.001);
+ }
+ assert.equal(shapeMotion(step,{}),undefined);
+ assert.equal(shapeMotion(step,toolbar(350,300,1)),null);
+});

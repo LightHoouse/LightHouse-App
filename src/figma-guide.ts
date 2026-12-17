@@ -21,8 +21,8 @@ export function recordedSize(step: any) {
   if (!isFigma(step) || step.event !== 'dragDrop' || step.target?.automationId !== 'react-page') return;
   const post: Snapshot | undefined = step.capture?.postState;
   const label = post?.visibleNames?.at(-1);
-  const match = label?.match(/^Figma size (Rectangle|Ellipse|Polygon|Star|Line|Arrow) ([0-9]{1,7}(?:\.[0-9]{1,4})?) ([0-9]{1,7}(?:\.[0-9]{1,4})?)$/);
-  if (match) return { label, tool: match[1], width: match[2], height: match[3] };
+  const match = label?.match(/^Figma size (Rectangle|Ellipse|Polygon|Star|Line|Arrow) ([0-9]{1,7}(?:\.[0-9]{1,4})?) ([0-9]{1,7}(?:\.[0-9]{1,4})?)(?: X(-?\d{1,7}(?:\.\d{1,4})?) Y(-?\d{1,7}(?:\.\d{1,4})?))?$/);
+  if (match) return { label, tool: match[1], width: match[2], height: match[3], x: match[4], y: match[5] };
 }
 
 // A color picker drag can also be reported as react-page. Only infer a
@@ -78,6 +78,24 @@ export function pickerMotion(step: any, live: Snapshot) {
   if (!from || !box || ![from,to,box].every(b=>b.length===4 && b.every(Number.isFinite) && b[2]>0 && b[3]>0)) return;
   const map = (v:number[]) => [0,1].map(i =>
     to[i] + (box[i] + box[i+2]*v[i] - from[i]) * to[i+2]/from[i+2]);
+  const {start,end,points} = step.motion;
+  const result = {start:map(start),end:map(end),points:points?.map(map)};
+  if ([result.start,result.end,...(result.points ?? [])].some(p=>p.some((n:number)=>!Number.isFinite(n)||n<0||n>1))) return null;
+  return result;
+}
+
+// A viewport resize changes normalized coordinates, but not Figma document units.
+// Use the toolbar's physical scale around the center of the page. Panning is
+// independent of display scale and must be checked in document coordinates.
+export function shapeMotion(step: any, live: Snapshot) {
+  const anchor = (s?: Snapshot) => s?.elements?.find(e =>
+    e.name === 'Shape tools' && e.role === 'Button')?.boundsNorm;
+  const from = anchor(step.capture?.preState), to = anchor(live);
+  const box = step.capture?.details?.bboxNorm;
+  if (!from || !to || !box || !step.motion ||
+      ![from,to,box].every(b => b.length === 4 && b.every(Number.isFinite) && b[2]>0 && b[3]>0)) return;
+  const map = (p: number[]) => [0,1].map(i =>
+    0.5 + (box[i] + box[i+2]*p[i] - 0.5) * to[i+2]/from[i+2]);
   const {start,end,points} = step.motion;
   const result = {start:map(start),end:map(end),points:points?.map(map)};
   if ([result.start,result.end,...(result.points ?? [])].some(p=>p.some((n:number)=>!Number.isFinite(n)||n<0||n>1))) return null;

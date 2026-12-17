@@ -128,3 +128,12 @@ test('a question or a later gesture cannot finish a skipped roof on the student 
  data.acks.push({...data.acks[0],stepId:'s0'});
  assert.equal(buildClassroom(data,steps,steps).students[0].status,'caughtUp');
 });
+
+test('Figma checks document coordinates independently of the canvas pan',()=>{
+ const recorded={...drawing[4],capture:{postState:{visibleNames:['Figma size Ellipse 13 14 X-335 Y74']}}};
+ const plan=[...drawing.slice(0,4),recorded];
+ const shifted={...ellipse,motion:{start:[.62,.25],end:[.65,.31]}};
+ assert.equal(matchFollow(plan,3,{...shifted,figmaSize:'Figma size Ellipse 13 14 X-335 Y74'}),4);
+ assert.equal(matchFollow(plan,3,{...ellipse,figmaSize:'Figma size Ellipse 13 14 X-316 Y74'}),-1);
+ assert.equal(matchFollow(plan,3,{...ellipse,figmaSize:'Figma size Ellipse 13 14'}),-1);
+});
