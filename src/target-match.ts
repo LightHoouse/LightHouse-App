@@ -148,13 +148,14 @@ export function matchStudentElement(
     } else if (wantName && name && name === wantName) {
       score = 85;
       strategy = 'snapshot-name';
+    } else if (wantName.startsWith('solid color hex:')) {
+      if (!name.startsWith('solid color hex:')) continue;
+      // Match swatch above snapshot-name-partial so the adjacent "Color" ComboBox never wins by substring.
+      score = b[1] > 0.40 ? 75 : 68;
+      strategy = 'snapshot-color-swatch';
     } else if (wantName && name && wantName.length >= 3 && (name.includes(wantName) || wantName.includes(name))) {
       score = 60;
       strategy = 'snapshot-name-partial';
-    } else if (wantName.startsWith('solid color hex:') && name.startsWith('solid color hex:')) {
-      // Prefer shape Fill swatch (lower in right panel, y > 0.40) over Page background swatch (y ~ 0.25)
-      score = b[1] > 0.40 ? 58 : 52;
-      strategy = 'snapshot-color-swatch';
     } else if (wantName && name && sameToolGroup(wantName, name) && INTERACTIVE_ROLES.has(el.role || '') && b[2] * b[3] < 0.05) {
       score = 45;
       strategy = 'snapshot-tool-group';
@@ -330,7 +331,8 @@ function isPaintStep(step:any):boolean {
   return /^mspaint(?:\.exe)?$/i.test(String(step?.window?.process || ''));
 }
 
-const KNOWN_DRAW_TOOLS = new Set([...SIBLING_TOOL_GROUPS.flat(), 'text']);
+const NON_DRAW_TOOLS = new Set(['move', 'hand tool', 'scale', 'move tools', 'shape tools', 'region tools', 'creation tools']);
+const KNOWN_DRAW_TOOLS = new Set([...SIBLING_TOOL_GROUPS.flat().filter(t => !NON_DRAW_TOOLS.has(t)), 'text']);
 const PAINT_TOOLS = new Set([
   'select', 'brushes', 'pencil', 'fill', 'text', 'eraser', 'colour picker', 'color picker', 'magnifier',
   'line', 'curve', 'oval', 'rectangle', 'rounded rectangle', 'polygon', 'triangle', 'right triangle',

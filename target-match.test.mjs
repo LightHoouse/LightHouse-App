@@ -318,12 +318,25 @@ test('inferActivatedTarget returns null when preState is empty (no phantom Desig
 
   const win = { x: 0, y: 0, width: 1920, height: 1080 };
   const swatch = matchStudentElement(
-    { automationId: '', name: 'Solid color hex: 17EB25', controlType: 'Button' },
-    [{ role: 'Button', name: 'Solid color hex: D9D9D9', enabled: true, boundsNorm: [0.85, 0.72, 0.01, 0.02] }],
+    { automationId: '', name: 'Solid color hex: B41F1F', controlType: 'Button' },
+    [
+      { role: 'Button', name: 'Solid color hex: 1E1E1E', enabled: true, boundsNorm: [0.77, 0.25, 0.01, 0.02] },
+      { role: 'Button', name: 'Solid color hex: D9D9D9', enabled: true, boundsNorm: [0.85, 0.72, 0.01, 0.02] },
+      { role: 'ComboBox', name: 'Color', enabled: true, boundsNorm: [0.86, 0.71, 0.05, 0.03] },
+    ],
     win,
   );
   assert.ok(swatch);
   assert.equal(swatch.strategy, 'snapshot-color-swatch');
+  assert.equal(swatch.matchedName, 'Solid color hex: D9D9D9');
+  assert.equal(
+    matchStudentElement(
+      { automationId: '', name: 'Solid color hex: B41F1F', controlType: 'Button' },
+      [{ role: 'ComboBox', name: 'Color', enabled: true, boundsNorm: [0.86, 0.71, 0.05, 0.03] }],
+      win,
+    ),
+    null,
+  );
 });
 
 test('Figma Polygon/Triangle slot exposes matchedName and detectActiveTool ignores Design tab outside Paint', () => {
@@ -344,7 +357,7 @@ test('Figma Polygon/Triangle slot exposes matchedName and detectActiveTool ignor
   assert.equal(
     detectActiveTool({
       window: { process: 'chrome' },
-      capture: { preState: { elements: [{ role: 'TabItem', name: 'Design', selected: true }] } },
+      capture: { preState: { elements: [{ role: 'TabItem', name: 'Design', selected: true }, { role: 'Button', name: 'Move', checkedValue: true }] } },
     }),
     '',
   );

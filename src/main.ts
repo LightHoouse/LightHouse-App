@@ -2835,7 +2835,7 @@ function watchTarget(
         child.kill();
         reject(new Error("Mouse helper is not ready yet. Please try again."));
       }
-    }, 5000);
+    }, 10000);
     createInterface({ input: child.stdout! }).on("line", (line) => {
       try {
         if (guideWatcher !== child) return;
@@ -3321,6 +3321,12 @@ async function guide(input: any) {
         fromSnap.matchedName.toLowerCase() !== wantName.toLowerCase()
       ) {
         toolGroupNote = `Click "${fromSnap.matchedName}" (or its dropdown arrow) and select "${wantName}".`;
+      } else if (fromSnap.strategy === "snapshot-color-swatch" && wantName) {
+        const wantHex = wantName.replace(/^solid color hex:\s*#?/i, "").trim();
+        const curHex = String(fromSnap.matchedName || "")
+          .replace(/^solid color hex:\s*#?/i, "")
+          .trim();
+        toolGroupNote = `Click the fill color swatch${curHex ? ` (#${curHex})` : ""}${wantHex ? ` to pick #${wantHex}` : ""}.`;
       }
       resolution = {
         resolved: true,
