@@ -43,7 +43,7 @@ const shot=(name)=>run('py','-c',`from PIL import ImageGrab;import win32gui as g
 let current
 function control(name,s=current??snap()){
  assert(paint?s.windowTitle==='Untitled - Paint':s.windowTitle.includes('Figma'))
- const t=s.elements.find(e=>e.name===name&&e.boundsNorm&&e.enabled)
+ const t=s.elements.find(e=>e.name===name&&e.boundsNorm&&e.enabled&&(paint||e.role==='RadioButton'))
  assert(t,'Control missing: '+name)
  const [x,y,w,h]=t.boundsNorm
  const [l,top,W,H]=paint?[-8,-8,1776,958]:[13,60,1734,869]
@@ -72,13 +72,13 @@ a.mouse_event(4,0,0)`)
   current=snap()
   if(current.elements.some(e=>e.name===name&&e.boundsNorm&&e.enabled)){
    after=control(name,current)
-   if(!paint||after.checked!==before.checked)break
+   if(after.checked!==before.checked)break
   }
   await wait(400)
  }
  assert(after,'Control missing after click: '+name)
  log(tip?'observed':'setup',name,x,y,before.checked,after.checked)
- if(paint)assert.equal(after.checked,!before.checked)
+ assert.equal(after.checked,paint?!before.checked:true)
 }
 let owner,student,chat,captured
 try{
