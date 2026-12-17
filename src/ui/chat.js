@@ -22,7 +22,9 @@ function fit(){
 }
 function fitToContent() {
   measure.font = getComputedStyle($('question')).font;
-  const width = Math.ceil(Math.min(260, Math.max(36, measure.measureText($('question').value || $('question').placeholder).width + 22)));
+  // Include the pill's horizontal padding, borders and caret so the first
+  // letter stays visible while the textarea grows with the draft.
+  const width = Math.ceil(Math.min(260, Math.max(36, measure.measureText($('question').value || $('question').placeholder).width + 30)));
   document.documentElement.style.setProperty('--pill-width', width + 'px');
   const contentHeight = [...$('messages').children].reduce((sum, el) => sum + el.getBoundingClientRect().height + 12, 0);
   const extraHeight = document.body.classList.contains('guiding') ? 66 : 105;
@@ -187,7 +189,18 @@ api.onScroll(event=>{
 });
 function setExam(locked){document.body.classList.toggle('exam',Boolean(locked));$('question').disabled=Boolean(locked);$('question').placeholder=locked?'Exam Lock is on':'Ask something...';void fit();}
 api.onExam(state=>setExam(state?.locked));
-api.onChatOpen(state=>{setGuiding(false);setExam(state?.examLock);document.body.classList.toggle('compact',$('messages').children.length===0);$('context').textContent=state.context;void fit();$('question').focus();setTimeout(()=>$('question').focus(),60);});
+// Prepare the hidden composer before the first Windows activation. Waiting
+// for a paint or a timeout here can drop the first key after Alt+L.
+$('question').focus();
+api.onChatOpen(state=>{
+  clearAutoNext();
+  setGuiding(false);
+  setExam(state?.examLock);
+  $('question').focus();
+  document.body.classList.toggle('compact',$('messages').children.length===0);
+  $('context').textContent=state.context;
+  void fit();
+});
 window.addEventListener('focus',()=>{if(!document.body.classList.contains('guiding'))$('question').focus();});
 document.fonts.ready.then(fit);
 

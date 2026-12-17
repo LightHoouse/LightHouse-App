@@ -7,6 +7,8 @@ using System.Windows.Automation;
 using System.Windows.Forms;
 class TestFixture {
  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+ [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+ [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point p);
  [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint flags);
  [DllImport("user32.dll")] static extern bool SetCursorPos(int x,int y);
@@ -18,6 +20,7 @@ class TestFixture {
    var ny=(uint)((y-screen.Top+0.5)*65536/screen.Height);
    mouse_event(0x8000|0x4000|1,nx,ny,0,UIntPtr.Zero);
  }
+ [DllImport("user32.dll")] static extern uint MapVirtualKey(uint key,uint mode);
  [DllImport("user32.dll")] static extern void keybd_event(byte k,byte s,uint f,UIntPtr e);
  [DllImport("user32.dll")] static extern bool MoveWindow(IntPtr h,int x,int y,int w,int height,bool repaint);
  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h,int cmd);
@@ -26,12 +29,28 @@ class TestFixture {
  [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr context);
  [STAThread] static void Main(string[] args){
   try{if(!SetProcessDpiAwarenessContext(new IntPtr(-4)))SetProcessDPIAware();}catch(EntryPointNotFoundException){SetProcessDPIAware();}
-  if(args[0]=="hotkey"){
+  if(args[0]=="hotkey"||args[0]=="ask-keys"){
+   bool ask=args[0]=="ask-keys";
+   var source=new IntPtr(long.Parse(args[1]));
+   var chat=ask?new IntPtr(long.Parse(args[2])):IntPtr.Zero;
    foreach(byte modifier in new byte[]{0x10,0x11,0x12,0x5B,0x5C})keybd_event(modifier,0,2,UIntPtr.Zero);
    Thread.Sleep(100);
    keybd_event(0x12,0x38,0,UIntPtr.Zero);Thread.Sleep(80);
-   keybd_event(0x4C,0x26,0,UIntPtr.Zero);Thread.Sleep(120);
-   keybd_event(0x4C,0x26,2,UIntPtr.Zero);keybd_event(0x12,0x38,2,UIntPtr.Zero);return;
+   if(ask&&GetForegroundWindow()!=source){keybd_event(0x12,0x38,2,UIntPtr.Zero);throw new Exception("Unexpected source");}
+   keybd_event(0x4C,0x26,0,UIntPtr.Zero);Thread.Sleep(ask?35:120);
+   keybd_event(0x4C,0x26,2,UIntPtr.Zero);keybd_event(0x12,0x38,2,UIntPtr.Zero);
+   if(ask){
+    // Wait only for the bubble to appear, never click or focus the input.
+    if(!SpinWait.SpinUntil(()=>IsWindowVisible(chat),1500))throw new Exception("Chat did not appear");
+    Thread.Sleep(20);
+    foreach(char ch in "HOW DO I"){
+     if(GetForegroundWindow()!=chat)throw new Exception("Chat did not own keyboard input before "+ch);
+     var scan=(byte)MapVirtualKey(ch,0);
+     keybd_event((byte)ch,scan,0,UIntPtr.Zero);Thread.Sleep(20);keybd_event((byte)ch,scan,2,UIntPtr.Zero);
+     Thread.Sleep(30);
+    }
+   }
+   return;
   }
   if(args[0]=="app"){
    var form=new Form{Text=args[1],Width=500,Height=300,StartPosition=FormStartPosition.Manual,Location=new Point(600,100)};

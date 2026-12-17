@@ -469,7 +469,7 @@ class Bridge {
       }
       if(key==0x4C) {
         if(down&&alt) {
-          if(!ShortcutDown){ShortcutDown=true;AllowSetForegroundWindow(-1);QueueHotkey(0,GetForegroundWindow());}
+          if(!ShortcutDown){ShortcutDown=true;if(ChatProcess>0)AllowSetForegroundWindow(ChatProcess);QueueHotkey(0,GetForegroundWindow());}
           return new IntPtr(1);
         }
         if(up&&ShortcutDown){ShortcutDown=false;return new IntPtr(1);}
@@ -481,16 +481,48 @@ class Bridge {
     if(HotkeyEvents.Count>=32)return;
     HotkeyEvents.Enqueue(Tuple.Create(scroll,foreground));HotkeySignal.Set();
   }
+  static IntPtr ChatHandle;
+  static int ChatProcess;
+  static bool FocusWindow(IntPtr targetHwnd){
+    var fg=GetForegroundWindow();
+    if(fg==targetHwnd)return true;
+    uint unused;
+    uint fgTid=fg!=IntPtr.Zero?GetWindowThreadProcessId(fg,out unused):0;
+    uint curTid=GetCurrentThreadId();
+    uint tgtTid=GetWindowThreadProcessId(targetHwnd,out unused);
+    bool attachedFg=fgTid!=0&&fgTid!=curTid&&AttachThreadInput(curTid,fgTid,true);
+    bool attachedTarget=tgtTid!=0&&tgtTid!=curTid&&tgtTid!=fgTid&&AttachThreadInput(curTid,tgtTid,true);
+    try{return IsWindowVisible(targetHwnd)&&SetForegroundWindow(targetHwnd);}
+    finally{
+      if(attachedTarget)AttachThreadInput(curTid,tgtTid,false);
+      if(attachedFg)AttachThreadInput(curTid,fgTid,false);
+    }
+  }
   static void HotkeyWorker(){
     while(true){
       HotkeySignal.WaitOne(200);
-      CanScrollChat=ChatVisible()&&!ChatFocused();
+      if(HotkeyEvents.Count==0)CanScrollChat=ChatVisible()&&!ChatFocused();
       while(HotkeyEvents.Count>0){
         var item=HotkeyEvents.Dequeue();var h=item.Item2;
         if(item.Item1==0){
           object context=null;
           try{if(Allowed(h))context=new {handle=h.ToInt64().ToString(),title=Label(Title(h)),process=ProcessName(h)};}catch{}
-          Write(new {kind="hotkey",context=context});
+          Write(new {kind="hotkey",context=context,fromChat=h==ChatHandle});
+          // Use the already running helper. Do not wait for a second process
+          // to start while the student is typing, or follow a later app switch.
+          if(ChatHandle!=IntPtr.Zero&&h!=ChatHandle){
+            var deadline=Stopwatch.StartNew();
+            while(deadline.ElapsedMilliseconds<200){
+              var current=GetForegroundWindow();
+              if(current!=IntPtr.Zero&&current!=h)break;
+              uint pid;
+              if(IsWindowVisible(ChatHandle)&&GetWindowThreadProcessId(ChatHandle,out pid)!=0&&pid==ChatProcess){
+                FocusWindow(ChatHandle);
+                if(GetForegroundWindow()==ChatHandle)break;
+              }
+              Thread.Sleep(1);
+            }
+          }
         }
         else if(CanScrollChat)Write(new {kind="chat-scroll",direction=item.Item1<0?"up":"down"});
       }
@@ -981,21 +1013,17 @@ class Bridge {
         var result=args[0]=="protect"?System.Security.Cryptography.ProtectedData.Protect(bytes,null,System.Security.Cryptography.DataProtectionScope.CurrentUser):System.Security.Cryptography.ProtectedData.Unprotect(bytes,null,System.Security.Cryptography.DataProtectionScope.CurrentUser);
         Console.Write(Convert.ToBase64String(result));return;
       }
-      if(args[0]=="hotkey") {Hook=SetWindowsHookEx(13,KeyCallback,GetModuleHandle(null),0);if(Hook==IntPtr.Zero)throw new Exception("Hotkey unavailable");Write(new {kind="ready"});new Thread(HotkeyWorker){IsBackground=true}.Start();Application.Run();UnhookWindowsHookEx(Hook);return;}
+      if(args[0]=="hotkey") {
+        if(args.Length==3){
+          ChatHandle=new IntPtr(long.Parse(args[1]));
+          ChatProcess=int.Parse(args[2]);
+        }
+        Hook=SetWindowsHookEx(13,KeyCallback,GetModuleHandle(null),0);if(Hook==IntPtr.Zero)throw new Exception("Hotkey unavailable");Write(new {kind="ready"});new Thread(HotkeyWorker){IsBackground=true}.Start();Application.Run();UnhookWindowsHookEx(Hook);return;}
       if(args[0]=="foreground") {var h=GetForegroundWindow();Write(Allowed(h)?new {handle=h.ToInt64().ToString(),title=Label(Title(h)),process=ProcessName(h)}:null);return;}
       if(args[0]=="focus-window" && args.Length>1) {
         var targetHwnd=new IntPtr(long.Parse(args[1]));
         if(!IsWindowVisible(targetHwnd)){Write(new {focused=false});return;}
-        var fg=GetForegroundWindow();
-        uint unused;
-        uint fgTid=fg!=IntPtr.Zero?GetWindowThreadProcessId(fg,out unused):0;
-        uint curTid=GetCurrentThreadId();
-        uint tgtTid=GetWindowThreadProcessId(targetHwnd,out unused);
-        if(fgTid!=0 && fgTid!=curTid)AttachThreadInput(curTid,fgTid,true);
-        if(tgtTid!=0 && tgtTid!=curTid)AttachThreadInput(curTid,tgtTid,true);
-        bool ok=IsWindowVisible(targetHwnd)&&SetForegroundWindow(targetHwnd);
-        if(tgtTid!=0 && tgtTid!=curTid)AttachThreadInput(curTid,tgtTid,false);
-        if(fgTid!=0 && fgTid!=curTid)AttachThreadInput(curTid,fgTid,false);
+        bool ok=FocusWindow(targetHwnd);
         Write(new {focused=ok,foreground=GetForegroundWindow().ToInt64().ToString()});
         return;
       }

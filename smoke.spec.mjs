@@ -101,6 +101,38 @@ test('native follow mode reports the control a student used, without screen cont
   expect(rows.some(row=>row.kind==='enrichment')).toBe(false);
  }finally{child.kill();target.child.kill();}
 });
+test('Alt+L routes Windows typing to chat even after another app takes focus',async()=>{
+ const owner=await launch(),student=await launch();
+ let target;
+ try{
+  const code=await owner.panel.evaluate(async()=> (await window.lighthouse.create({name:'Focus QA',groupName:'Keyboard QA'})).session.group.code);
+  const s=student.panel;
+  await s.locator('#name').fill('Student QA');await s.locator('#code').fill(code);await s.locator('#enter').click();
+  await expect.poll(()=>s.evaluate(()=>window.lighthouse.state().then(state=>state.hotkey))).toBe(true);
+  const figma=process.env.LIGHTHOUSE_FOCUS_FIGMA_HANDLE;
+  if(!figma)target=await fixture('Keyboard focus fixture');
+  const source=figma||target.handle;
+  const c=student.application.windows().find(p=>p.url().endsWith('/chat.html'));
+  const chatHandle=await student.application.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().find(w=>w.getTitle()==='Lighthouse Chat').getNativeWindowHandle().readUInt32LE(0).toString());
+  for(const [state,text] of [['new','how do i'],['background','how do ihow do i']]){
+   drive('focus',source);
+   await test.step('Type into '+state+' chat',async()=>drive('ask-keys',source,chatHandle));
+   await expect(c.locator('#question')).toHaveValue(text,{timeout:2000});
+   await expect(c.locator('#context')).toHaveText(figma?'msedge':'LighthouseFixture');
+   await expect.poll(()=>c.locator('#question').evaluate(q=>q.scrollLeft)).toBe(0);
+   if(figma)await c.screenshot({path:test.info().outputPath('figma-alt-l-'+state+'.png')});
+  }
+  await c.keyboard.press('Escape');
+  await expect.poll(()=>student.application.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().find(w=>w.getTitle()==='Lighthouse Chat').isVisible())).toBe(false);
+ }finally{
+  target?.child.kill();
+  for(const client of [student,owner]){
+   const proc=client.application.process();
+   if(proc.exitCode===null)execFileSync('taskkill',['/pid',String(proc.pid),'/t','/f'],{stdio:'ignore'});
+  }
+ }
+});
+
 test('cursor-first session: full recording, role isolation, Alt+L context, live target and close',async()=>{
  test.setTimeout(180000);
  const owner=await launch(),student=await launch();let target,other,copy;

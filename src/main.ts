@@ -2333,12 +2333,12 @@ function setupShortcuts() {
     { key: "Esc", label: "Close chat / cancel guide" },
   );
 }
-function forceFocusChat() {
+function forceFocusChat(nativeHotkey = false) {
   if (!chat || chat.isDestroyed() || !chat.isVisible()) return;
   chat.moveTop();
   chat.focus();
   chat.webContents.focus();
-  if (!chat.isFocused()) {
+  if (!nativeHotkey && !chat.isFocused()) {
     try {
       const buf = chat.getNativeWindowHandle();
       const hwnd =
@@ -2359,22 +2359,20 @@ function forceFocusChat() {
     } catch {}
   }
 }
-async function openChat(capturedContext?: WindowInfo) {
+async function openChat(capturedContext?: WindowInfo, fromChat?: boolean) {
   if (!session || session.role !== "student") {
     showPanel();
     return;
   }
-  const changedContext =
-    capturedContext &&
-    (capturedContext.handle !== studentContext?.handle ||
-      capturedContext.title !== studentContext?.title);
-  if (chat.isVisible() && !(pendingGuideCommand && changedContext)) {
+  // The always-on-top bubble can still be visible while Figma owns input.
+  // Only toggle it closed when the shortcut came from the chat itself.
+  if (chat.isVisible() && (fromChat ?? chat.isFocused())) {
     hideChat();
     return;
   }
   const pointer = screen.getCursorScreenPoint();
   // Capture the foreground window before opening chat, within the hotkey callback.
-  if (capturedContext) studentContext = capturedContext;
+  if (fromChat !== undefined || capturedContext) studentContext = capturedContext;
   else
     try {
       studentContext = (await native(["foreground"])) || undefined;
@@ -2393,13 +2391,8 @@ async function openChat(capturedContext?: WindowInfo) {
     examLock,
   });
   chat.show();
-  forceFocusChat();
-  chat.webContents.send("chat:open", {
-    context: studentContext?.process || "Desktop",
-  });
-  setTimeout(() => {
-    forceFocusChat();
-  }, 80);
+  forceFocusChat(fromChat !== undefined);
+  if (fromChat === undefined) setTimeout(() => forceFocusChat(), 80);
   update();
 }
 function syncRole() {
@@ -2458,7 +2451,11 @@ function syncRole() {
     ) {
       hotkey = true;
     } else {
-      const child = spawn(nativePath(), ["hotkey"], {
+      const args = ["hotkey"];
+      if (process.platform === "win32") {
+        args.push(chat.getNativeWindowHandle().readUInt32LE(0).toString(), String(process.pid));
+      }
+      const child = spawn(nativePath(), args, {
         windowsHide: true,
         stdio: ["ignore", "pipe", "ignore"],
       });
@@ -2478,7 +2475,7 @@ function syncRole() {
           }
           if (row.kind === "hotkey" && Date.now() - hotkeyAt >= 250) {
             hotkeyAt = Date.now();
-            void openChat(row.context || undefined).catch((error) => {
+            void openChat(row.context || undefined, row.fromChat).catch((error) => {
               chatError = error.message;
               update();
             });
