@@ -39,6 +39,8 @@ class Bridge {
   [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
   [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
   [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h,uint flags);
+  [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h,uint command);
+  [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h,System.Text.StringBuilder name,int length);
   [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
   [DllImport("user32.dll")] static extern IntPtr SetWindowsHookEx(int id,HookProc cb,IntPtr module,uint thread);
   [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr h,int code,IntPtr m,IntPtr data);
@@ -234,6 +236,19 @@ class Bridge {
     return title=="Lighthouse Chat"||title=="Lighthouse Buddy"||title=="Lighthouse Highlight";
   }
   static bool PointInWindow(IntPtr h,Point p){try{Rect r;if(!GetWindowRect(h,out r))return false;return p.x>=r.left&&p.x<r.right&&p.y>=r.top&&p.y<r.bottom;}catch{return false;}}
+  // Paint exposes its floating text buttons under the editor's UIA tree,
+  // but WindowFromPoint returns an owned WinUI popup for the same buttons.
+  static IntPtr PaintEditor(IntPtr root,Point point) {
+    var owner=GetWindow(root,4); // GW_OWNER
+    if(owner==IntPtr.Zero||owner!=GetForegroundWindow()||!PointInWindow(owner,point))return root;
+    uint a,b;
+    if(GetWindowThreadProcessId(root,out a)!=GetWindowThreadProcessId(owner,out b)||a!=b)return root;
+    var name=new System.Text.StringBuilder(128);
+    GetClassName(root,name,name.Capacity);
+    if(name.ToString()!="Microsoft.UI.Content.PopupWindowSiteBridge")return root;
+    try{return String.Equals(ProcessName(owner),"mspaint",StringComparison.OrdinalIgnoreCase)?owner:root;}
+    catch{return root;}
+  }
   static bool InWindow(AutomationElement e) {
     for(int i=0;e!=null && i<40;i++,e=TreeWalker.RawViewWalker.GetParent(e))
       if(new IntPtr(e.Current.NativeWindowHandle)==Window)return true;
@@ -430,6 +445,7 @@ class Bridge {
     if(code>=0 && (move || m==0x201 || m==0x202 || m==0x204 || m==0x205 || m==0x207 || m==0x208 || m==0x20A)) {
       var value=(MouseData)Marshal.PtrToStructure(data,typeof(MouseData));
       var root=GetAncestor(WindowFromPoint(value.point),2);
+      if(root!=IntPtr.Zero&&root!=GetForegroundWindow())root=PaintEditor(root,value.point);
       bool overlay=!RecordAll&&IsGuideOverlay(root)&&PointInWindow(Window,value.point);
       if(!StopRequested&&Pending.Count<200&&(RecordAll?(InSelectedDisplay(value.point)&&Allowed(root)):(root==Window||overlay)))Pending.Enqueue(Tuple.Create(m,value,overlay?Window:root,m==0x200?null:Modifiers()));
     }

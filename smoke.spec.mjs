@@ -194,8 +194,19 @@ test('offline action queue survives process crash and uploads once after restart
   await expect.poll(()=>bar.evaluate(()=>window.lighthouse.state().then(s=>s.captured))).toBeGreaterThan(0);
   await bar.evaluate(()=>window.lighthouse.pause());
   const saved=await bar.evaluate(()=>window.lighthouse.state());expect(saved.pending).toBeGreaterThan(0);expect(saved.uploaded).toBe(0);
-  const profile=owner.profile;execFileSync('taskkill',['/pid',String(owner.application.process().pid),'/t','/f'],{stdio:'ignore'});
-  owner=await launch(profile);bar=owner.application.windows().find(p=>p.url().endsWith('/toolbar.html'));
+  const profile=owner.profile, crashed=owner.application.process();
+  const exited=new Promise(resolve=>crashed.once('close',resolve));
+  execFileSync('taskkill',['/pid',String(crashed.pid),'/t','/f'],{stdio:'ignore'});
+  await exited;
+  // Windows can briefly retain Chromium's profile lock after forced termination.
+  for(let attempt=0;;attempt++){
+   try{owner=await launch(profile);break;}
+   catch(error){
+    if(attempt>=2||!String(error).includes('Lock file can not be created! Error code: 32'))throw error;
+    await new Promise(resolve=>setTimeout(resolve,500*(attempt+1)));
+   }
+  }
+  bar=owner.application.windows().find(p=>p.url().endsWith('/toolbar.html'));
   const restored=await bar.evaluate(()=>window.lighthouse.state());console.log('Recovery status',JSON.stringify({error:restored.recordError,captured:restored.captured,pending:restored.pending,role:restored.session?.role}));expect(restored.recording).toBe(false);expect(restored.recordingId).toBe(saved.recordingId);expect(restored.captured).toBe(saved.captured);
   await expect.poll(()=>bar.evaluate(()=>window.lighthouse.state().then(s=>s.pending)),{timeout:20000}).toBe(0);
   expect((await bar.evaluate(()=>window.lighthouse.state())).uploaded).toBe(saved.captured);
