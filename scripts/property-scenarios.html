@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="id"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lighthouse • Skenario 201–300</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f7f8;color:#162e40;font:16px/1.5 system-ui}header{background:#112f42;color:white;padding:20px 5%}header b{color:#90e9cf;letter-spacing:2px;font-size:13px}main{display:grid;grid-template-columns:310px 1fr;max-width:1200px;margin:auto;gap:24px;padding:24px}aside{position:sticky;top:16px;align-self:start}input,select,button{font:inherit;accent-color:#06725e}input[type=search],select,button{width:100%;padding:10px;border:1px solid #ccd9de;border-radius:8px;background:white;color:inherit;text-align:left;margin-bottom:6px}button{cursor:pointer}button:hover,button[aria-current=true]{background:#d6f6ec;border-color:#138572}nav{max-height:60vh;overflow:auto}article{background:white;border-radius:16px;padding:clamp(16px,3vw,40px)}h1{font-size:26px;line-height:1.25;margin:8px 0}small,summary{color:#086554;font-weight:650}summary{cursor:pointer}section{background:#e6f6f0;padding:16px;border-radius:10px;margin:18px 0}label{display:flex;gap:12px;border-bottom:1px solid #e6ecee;padding:10px 0;cursor:pointer}label:has(:checked){color:#53736b;background:#f3fbf7}input[type=checkbox]{width:18px;height:18px;flex:none}output{font-weight:600} @media(max-width:760px){main{display:block;padding:12px}aside{position:static}nav{max-height:150px;margin-bottom:16px}}@media print{aside,header{display:none}main{display:block}label{break-inside:avoid}}
+</style>
+<header><b>LIGHTHOUSE &nbsp; / &nbsp; QA 201–300</b><div>100 skenario manual · 80 Figma · 20 Paint</div></header>
+<main><aside><input type="search" id="search" placeholder="Cari ID, proyek atau kontrol" aria-label="Cari skenario">
+<select id="app" aria-label="Aplikasi"><option value="">Semua aplikasi</option><option>Figma</option><option>Paint</option></select>
+<select id="topic" aria-label="Fokus"><option value="">Semua fokus</option></select>
+<div id="count"></div><nav></nav></aside>
+<article><small id="meta"></small><h1></h1><p id="prep"></p><details><summary>Kriteria lulus Lighthouse</summary><p id="rule"></p></details><section><strong>Hasil yang diharapkan</strong><div id="expected"></div></section><output></output><div id="list"></div></article></main>
+<script>
+const {cases,setup,rule}=/*DATA*/
+const el=s=>document.querySelector(s), marked=new Set()
+let current
+el('#rule').textContent=rule
+function show(x){
+ current=x
+ el('article').hidden=!x
+ if(!x)return
+ for(const b of el('nav').children)b.setAttribute('aria-current',b.value==x.id)
+ el('#meta').textContent='#'+x.id+' · '+x.app+' · '+x.topic+' · '+x.status
+ el('h1').textContent=x.name
+ el('#prep').textContent=setup[x.app]
+ el('#expected').textContent=x.expected
+ const update=()=>el('output').textContent=el('#list').querySelectorAll(':checked').length+' / '+x.steps.length+' aksi dicentang · hanya selama halaman terbuka'
+ el('#list').replaceChildren(...x.steps.map((s,i)=>{
+   const row=document.createElement('label'), tick=document.createElement('input'), key=x.id+'-'+i
+   tick.type='checkbox'
+   tick.checked=marked.has(key)
+   tick.onchange=()=>{if(tick.checked)marked.add(key);else marked.delete(key);update()}
+   row.append(tick,(i+1)+'. '+s)
+   return row
+ }))
+ update()
+}
+function filter(){
+ const q=el('#search').value.toLowerCase().trim(), topic=el('#topic').value
+ const found=pool().filter(x=>(!topic||topic===x.topic)&&[x.id,x.name,x.topic,...x.steps].join(' ').toLowerCase().includes(q))
+ el('#count').textContent=found.length+' skenario'
+ el('nav').replaceChildren(...found.map(x=>{
+   const b=document.createElement('button')
+   b.value=x.id
+   b.textContent=x.id+' · '+x.name
+   b.onclick=()=>{show(x);el('article').scrollIntoView({block:'start'})}
+   return b
+ }))
+ show(found.includes(current)?current:found[0])
+}
+function pool(){return cases.filter(x=>!el('#app').value||x.app===el('#app').value)}
+function topics(){
+ const t=el('#topic')
+ t.length=1
+ for(const v of new Set(pool().map(x=>x.topic)))t.add(new Option(v,v))
+ filter()
+}
+el('#search').oninput=el('#topic').onchange=filter
+el('#app').onchange=topics
+topics()
+</script></html>
